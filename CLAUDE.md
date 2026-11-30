@@ -44,7 +44,25 @@ Automatic fallback gives prerecorded Gemini a five-second latency budget. The pr
 
 ## Build & Distribution
 
-### Development Build
+### Build without Xcode (current path)
+Xcode is not installed on this Mac. `scripts/build-without-xcode.sh <build>` builds,
+bundles and signs `eva.app` with the Command Line Tools into
+`/Volumes/dabba/Projects/eva-build/app/` (see the script header for how it mirrors
+the Xcode target). Views use `@EvaState` instead of `@State` so this works; keep it.
+Then notarize, staple and install:
+```bash
+cd /Volumes/dabba/Projects/eva-build
+ditto -c -k --keepParent app/eva.app eva-N.zip
+xcrun notarytool submit eva-N.zip --keychain-profile neat-canvas-notary --wait
+xcrun stapler staple app/eva.app
+osascript -e 'quit app "eva"'; rm -rf /Applications/eva.app; ditto app/eva.app /Applications/eva.app
+```
+Build 8 (30 Nov 2026) shipped this way: notarized, stapled, `spctl` accepted.
+The Gemini key reaches Eva through `~/Library/LaunchAgents/local.kasa.gemini-api-key-env.plist`
+(copies Keychain item `gemini-api-key` into the launchd environment at login).
+Live smoke tests: `GEMINI_API_KEY="$(security find-generic-password -s gemini-api-key -w)" zsh scripts/run-gemini-live-smoke.sh regular`.
+
+### Development Build (Xcode)
 ```bash
 # Xcode and all build output live on the external drive (/Volumes/dabba).
 export DEVELOPER_DIR=/Volumes/dabba/Applications/Xcode-27.app/Contents/Developer
