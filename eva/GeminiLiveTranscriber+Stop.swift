@@ -22,9 +22,11 @@ extension GeminiLiveTranscriber {
         }
 
         state = .finalizing
+        // Finalization time grows with turn length; see geminiLiveFinalTimeout.
+        let finalTimeout = geminiLiveFinalTimeout(audioSeconds: Double(audioBytesSent) / 32_000)
         finalTimeoutTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: .seconds(3))
+                try await Task.sleep(for: finalTimeout)
             } catch {
                 return
             }

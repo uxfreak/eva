@@ -27,6 +27,7 @@ extension GeminiLiveTranscriber {
             let message = try encodeGeminiLiveCommand(.audio(pcm))
             try await webSocket.send(text: message)
             audioChunkCount += 1
+            audioBytesSent += pcm.count
         } catch {
             let liveError = error as? GeminiLiveTranscriptionError
                 ?? .connectionFailed(error.localizedDescription)

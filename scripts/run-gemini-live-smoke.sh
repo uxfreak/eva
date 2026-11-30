@@ -10,9 +10,14 @@ fi
 smoke_dir="$(mktemp -d "${TMPDIR:-/tmp}/eva-gemini-live-smoke.XXXXXX")"
 trap 'rm -rf "$smoke_dir"' EXIT
 
-/usr/bin/say -o "$smoke_dir/sample.aiff" "Eva live transcription should appear quickly."
-/opt/homebrew/bin/ffmpeg -loglevel error -i "$smoke_dir/sample.aiff" \
-  -f s16le -acodec pcm_s16le -ar 16000 -ac 1 "$smoke_dir/sample.pcm"
+# SMOKE_TEXT overrides the spoken sample (e.g. a long multi-sentence clip).
+smoke_text="${SMOKE_TEXT:-Eva live transcription should appear quickly.}"
+/usr/bin/say -o "$smoke_dir/sample.aiff" "$smoke_text"
+# Built-in tools only: 16 kHz mono Int16 WAV, then its raw little-endian frames.
+/usr/bin/afconvert -f WAVE -d LEI16@16000 -c 1 "$smoke_dir/sample.aiff" "$smoke_dir/sample.wav"
+/usr/bin/python3 -I -c 'import sys, wave
+with wave.open(sys.argv[1], "rb") as w:
+    open(sys.argv[2], "wb").write(w.readframes(w.getnframes()))' "$smoke_dir/sample.wav" "$smoke_dir/sample.pcm"
 
 xcrun swiftc \
   -parse-as-library \
@@ -46,6 +51,6 @@ xcrun swiftc \
   "$project_root/scripts/gemini-live-smoke/main.swift" \
   -o "$smoke_dir/gemini-live-smoke"
 
-/usr/bin/perl -e 'alarm 20; exec @ARGV' \
+/usr/bin/perl -e 'alarm ${SMOKE_TIMEOUT:-20}; exec @ARGV' \
   /usr/bin/env \
   "$smoke_dir/gemini-live-smoke" "$smoke_dir/sample.pcm" "$smoke_mode"

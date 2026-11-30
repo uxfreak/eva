@@ -9,6 +9,13 @@ precondition(GeminiTranscriptionMode.smart.apiValue == "smart")
 precondition(GeminiTranscriptionMode.regular.liveAPIValue == "VERBATIM")
 precondition(GeminiTranscriptionMode.smart.liveAPIValue == "SMART")
 
+// Live final timeout grows with turn length (a ~20 s turn needed 3.3 s).
+precondition(geminiLiveFinalTimeout(audioSeconds: 0) == .seconds(3))
+precondition(geminiLiveFinalTimeout(audioSeconds: 20) == .milliseconds(6000))
+precondition(geminiLiveFinalTimeout(audioSeconds: 20) > .milliseconds(3296))
+precondition(geminiLiveFinalTimeout(audioSeconds: 600) == .seconds(12))
+precondition(geminiLiveFinalTimeout(audioSeconds: -5) == .seconds(3))
+
 let defaultsSuite = "eva.gemini-contract-tests.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: defaultsSuite)!
 defer { defaults.removePersistentDomain(forName: defaultsSuite) }

@@ -39,6 +39,7 @@ xcrun swiftc \
   "$project_root/eva/GeminiLiveAudioEncoder.swift" \
   "$project_root/eva/GeminiLiveAudioEncoder+Encode.swift" \
   "$project_root/eva/GeminiLiveAudioEncoder+Flush.swift" \
+  "$project_root/eva/GeminiLiveFinalTimeout.swift" \
   "$project_root/scripts/gemini-transcription-contract-tests/main.swift" \
   -o "$test_build_dir/gemini-contract-tests"
 

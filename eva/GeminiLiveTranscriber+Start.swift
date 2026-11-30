@@ -31,6 +31,7 @@ extension GeminiLiveTranscriber {
         lastInterimTranscript = ""
         finalTranscript = ""
         audioChunkCount = 0
+        audioBytesSent = 0
         audioEncoder = try GeminiLiveAudioEncoder(inputFormat: inputFormat)
 
         let configuration = URLSessionConfiguration.ephemeral

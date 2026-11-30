@@ -31,6 +31,8 @@ final class GeminiLiveTranscriber {
     var lastInterimTranscript = ""
     var finalTranscript = ""
     var audioChunkCount = 0
+    /// 16 kHz mono Int16 bytes sent this turn (32,000 per second of audio).
+    var audioBytesSent = 0
 
     init(
         credentialProvider: @escaping CredentialProvider = {
