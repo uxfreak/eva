@@ -14,7 +14,6 @@ import Foundation
 
 @MainActor
 final class GeminiLiveTranscriber {
-    static let shared = GeminiLiveTranscriber()
 
     typealias CredentialProvider = @MainActor () -> GeminiCredential?
 

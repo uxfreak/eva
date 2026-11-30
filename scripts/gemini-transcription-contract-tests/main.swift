@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 let credential = GeminiCredential(value: "test-secret-must-not-leak", source: .environment)
@@ -116,6 +117,32 @@ precondition(decodedHello?.opcode == .text)
 precondition(decodedHello?.payload == Data("Hello".utf8))
 precondition(decodedHello?.consumedBytes == 7)
 
+do {
+    try validateGeminiWebSocketHandshake(
+        headerData: Data("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n".utf8),
+        expectedAccept: handshake.expectedAccept
+    )
+    preconditionFailure("Non-101 upgrades must fail")
+} catch GeminiLiveTranscriptionError.connectionFailed(let message) {
+    precondition(message.contains("HTTP/1.1 403 Forbidden"))
+}
+
+let normalClose = describeGeminiWebSocketClose(payload: Data([0x03, 0xE8]) + Data("bye".utf8))
+precondition(normalClose.code == 1000)
+precondition(normalClose.reason == "bye")
+precondition(normalClose.echoPayload == Data([0x03, 0xE8]))
+precondition(normalClose.description.contains("1000") && normalClose.description.contains("bye"))
+let policyClose = describeGeminiWebSocketClose(payload: Data([0x03, 0xF0]) + Data("Quota exceeded".utf8))
+precondition(policyClose.code == 1008)
+precondition(policyClose.description.contains("Quota exceeded"))
+let emptyClose = describeGeminiWebSocketClose(payload: Data())
+precondition(emptyClose.code == nil && emptyClose.echoPayload.isEmpty)
+let invalidReasonClose = describeGeminiWebSocketClose(payload: Data([0x03, 0xE8, 0xFF, 0xFE]))
+precondition(invalidReasonClose.code == 1000 && invalidReasonClose.reason == "<invalid UTF-8 reason>")
+let closeFrame = try decodeGeminiWebSocketFrame(from: Data([0x88, 0x02, 0x03, 0xE8]))
+precondition(closeFrame?.opcode == .close)
+precondition(describeGeminiWebSocketClose(payload: closeFrame!.payload).code == 1000)
+
 let startRequest = try makeGeminiUploadStartRequest(
     GeminiUploadStartInput(
         credential: credential,
@@ -177,5 +204,80 @@ precondition(deleteRequest.url?.query == nil)
 
 let errorJSON = Data(#"{"error":{"code":429,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED"}}"#.utf8)
 precondition(parseGeminiAPIError(errorJSON, fallback: "fallback") == "Quota exceeded")
+
+// Upload transcode: 48 kHz Float32 stereo hardware WAV -> 16 kHz mono Int16 WAV, source untouched.
+let transcodeDirectory = FileManager.default.temporaryDirectory
+    .appendingPathComponent("eva-transcode-test-\(UUID().uuidString)")
+try FileManager.default.createDirectory(at: transcodeDirectory, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: transcodeDirectory) }
+let hardwareURL = transcodeDirectory.appendingPathComponent("hardware.wav")
+let compactURL = transcodeDirectory.appendingPathComponent("compact.wav")
+let sourceSeconds = 2.5
+do {
+    let hardwareFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+    let hardwareFile = try AVAudioFile(
+        forWriting: hardwareURL,
+        settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ],
+        commonFormat: .pcmFormatFloat32,
+        interleaved: false
+    )
+    let totalFrames = AVAudioFrameCount(sourceSeconds * 48_000)
+    let sine = AVAudioPCMBuffer(pcmFormat: hardwareFormat, frameCapacity: totalFrames)!
+    sine.frameLength = totalFrames
+    for channel in 0..<2 {
+        let samples = sine.floatChannelData![channel]
+        for frame in 0..<Int(totalFrames) {
+            samples[frame] = 0.5 * sinf(2 * .pi * 440 * Float(frame) / 48_000)
+        }
+    }
+    try hardwareFile.write(from: sine)
+    hardwareFile.close()
+}
+let hardwareAttributes = try FileManager.default.attributesOfItem(atPath: hardwareURL.path)
+let hardwareSize = (hardwareAttributes[.size] as! NSNumber).int64Value
+try transcodeForGeminiUpload(from: hardwareURL, to: compactURL)
+let compactFile = try AVAudioFile(forReading: compactURL)
+precondition(compactFile.fileFormat.sampleRate == 16_000)
+precondition(compactFile.fileFormat.channelCount == 1)
+precondition(compactFile.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatLinearPCM)
+precondition(compactFile.fileFormat.streamDescription.pointee.mBitsPerChannel == 16)
+precondition(compactFile.fileFormat.streamDescription.pointee.mFormatFlags & kAudioFormatFlagIsFloat == 0)
+let compactSeconds = Double(compactFile.length) / compactFile.fileFormat.sampleRate
+precondition(abs(compactSeconds - sourceSeconds) / sourceSeconds < 0.01, "duration \(compactSeconds)")
+let compactSize = (try FileManager.default.attributesOfItem(atPath: compactURL.path)[.size] as! NSNumber).int64Value
+precondition(compactSize * 10 < hardwareSize, "compact \(compactSize) vs hardware \(hardwareSize)")
+let hardwareAfter = try FileManager.default.attributesOfItem(atPath: hardwareURL.path)
+precondition((hardwareAfter[.size] as! NSNumber).int64Value == hardwareSize)
+let hardwareReread = try AVAudioFile(forReading: hardwareURL)
+precondition(hardwareReread.fileFormat.sampleRate == 48_000)
+
+// Live encoder: one converter for the whole stream; flush() returns the resampler's tail.
+do {
+    let micFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+    let encoder = try GeminiLiveAudioEncoder(inputFormat: micFormat)
+    var streamedBytes = 0
+    let chunkFrames: AVAudioFrameCount = 960
+    for chunkIndex in 0..<50 {
+        let chunk = AVAudioPCMBuffer(pcmFormat: micFormat, frameCapacity: chunkFrames)!
+        chunk.frameLength = chunkFrames
+        for frame in 0..<Int(chunkFrames) {
+            let t = Float(chunkIndex * Int(chunkFrames) + frame) / 48_000
+            chunk.floatChannelData![0][frame] = 0.5 * sinf(2 * .pi * 440 * t)
+        }
+        streamedBytes += try encoder.encode(chunk).count
+    }
+    let tail = try encoder.flush()
+    precondition(!tail.isEmpty, "the resampler retains a tail that only flush() releases")
+    let expectedBytes = 50 * Int(chunkFrames) / 3 * 2
+    precondition(abs(streamedBytes + tail.count - expectedBytes) <= 4, "\(streamedBytes)+\(tail.count) vs \(expectedBytes)")
+}
 
 print("Gemini transcription contract tests passed")

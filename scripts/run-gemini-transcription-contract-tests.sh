@@ -28,12 +28,17 @@ xcrun swiftc \
   "$project_root/eva/ValidateGeminiWebSocketHandshake.swift" \
   "$project_root/eva/EncodeGeminiWebSocketFrame.swift" \
   "$project_root/eva/DecodeGeminiWebSocketFrame.swift" \
+  "$project_root/eva/DescribeGeminiWebSocketClose.swift" \
   "$project_root/eva/MakeGeminiUploadStartRequest.swift" \
   "$project_root/eva/ParseGeminiUploadResponse.swift" \
   "$project_root/eva/MakeGeminiInteractionRequest.swift" \
   "$project_root/eva/ParseGeminiInteractionResponse.swift" \
   "$project_root/eva/ParseGeminiAPIError.swift" \
   "$project_root/eva/MakeGeminiDeleteRequest.swift" \
+  "$project_root/eva/TranscodeForGeminiUpload.swift" \
+  "$project_root/eva/GeminiLiveAudioEncoder.swift" \
+  "$project_root/eva/GeminiLiveAudioEncoder+Encode.swift" \
+  "$project_root/eva/GeminiLiveAudioEncoder+Flush.swift" \
   "$project_root/scripts/gemini-transcription-contract-tests/main.swift" \
   -o "$test_build_dir/gemini-contract-tests"
 

@@ -32,6 +32,11 @@ extension GeminiLiveTranscriber {
         }
 
         do {
+            // Send the resampler's held-back tail so the last syllable is not
+            // trimmed; a flush problem must not cost the whole transcript.
+            if let tail = try? audioEncoder?.flush(), !tail.isEmpty {
+                try await webSocket.send(text: try encodeGeminiLiveCommand(.audio(tail)))
+            }
             let activityEnd = try encodeGeminiLiveCommand(.activityEnd)
             try await webSocket.send(text: activityEnd)
             logInfo("GeminiLiveTranscriber: activityEnd sent after \(audioChunkCount) chunks")

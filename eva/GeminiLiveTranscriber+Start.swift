@@ -6,6 +6,7 @@
 //  PURE: No. Creates a WebSocket and sends setup/activity commands.
 //  IN: Hardware audio format and explicit Regular/Smart mode.
 //  OUT: Returns only after setupComplete and activityStart.
+//  INVARIANTS: The 6 s setup timer fails the session and cancels the socket, so connect() returns.
 //
 
 @preconcurrency import AVFoundation
@@ -44,6 +45,7 @@ extension GeminiLiveTranscriber {
             session: session
         )
         session.finishTasksAndInvalidate()
+        try Task.checkCancellation()
         let request = try makeGeminiLiveWebSocketRequest(token: token)
         guard let url = request.url else {
             throw GeminiLiveTranscriptionError.invalidCommand
@@ -59,6 +61,9 @@ extension GeminiLiveTranscriber {
                 return
             }
             self?.failSession(.setupTimedOut)
+            // failSession only resolves awaiting continuations; cancelling the socket is what
+            // unblocks a connect() or handshake read still parked inside Network.framework.
+            webSocket.cancel()
         }
 
         do {

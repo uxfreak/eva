@@ -23,6 +23,7 @@ extension GeminiLiveTranscriber {
 
         do {
             let pcm = try audioEncoder.encode(buffer)
+            guard !pcm.isEmpty else { return }
             let message = try encodeGeminiLiveCommand(.audio(pcm))
             try await webSocket.send(text: message)
             audioChunkCount += 1

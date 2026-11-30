@@ -5,7 +5,8 @@
 //  PURPOSE: Validate the complete HTTP WebSocket upgrade response without accepting partial proof.
 //  PURE: Yes.
 //  IN: Header bytes through CRLF-CRLF and the expected accept digest.
-//  OUT: Success only for HTTP 101 + Upgrade + Connection + exact Sec-WebSocket-Accept.
+//  OUT: Success only for HTTP 101 + Upgrade + Connection + exact Sec-WebSocket-Accept;
+//  rejections carry the server's HTTP status line (never request headers or tokens).
 //
 
 import Foundation
@@ -18,8 +19,11 @@ func validateGeminiWebSocketHandshake(
         throw GeminiLiveTranscriptionError.connectionFailed("Invalid WebSocket upgrade response")
     }
     let lines = text.components(separatedBy: "\r\n")
-    guard lines.first?.contains(" 101 ") == true else {
-        throw GeminiLiveTranscriptionError.connectionFailed("Gemini rejected the WebSocket upgrade")
+    let statusLine = String((lines.first ?? "").prefix(200))
+    guard statusLine.contains(" 101 ") || statusLine.hasSuffix(" 101") else {
+        throw GeminiLiveTranscriptionError.connectionFailed(
+            "Gemini rejected the WebSocket upgrade (\(statusLine.isEmpty ? "no status line" : statusLine))"
+        )
     }
 
     var headers: [String: String] = [:]

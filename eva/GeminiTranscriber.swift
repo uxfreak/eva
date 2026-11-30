@@ -21,6 +21,7 @@ final class GeminiTranscriber: ObservableObject {
     @Published var statusText = "Not configured"
 
     var credential: GeminiCredential?
+    var credentialRefreshGeneration = 0
     let session: URLSession
 
     private init() {

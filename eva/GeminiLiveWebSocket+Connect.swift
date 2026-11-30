@@ -6,6 +6,8 @@
 //  PURE: No. Opens a network connection.
 //  IN: The authenticated wss URL captured by GeminiLiveWebSocket.
 //  OUT: A ready transport or GeminiLiveTranscriptionError.
+//  INVARIANTS: The connect continuation resumes exactly once; .waiting (no network path)
+//  fails the connect instead of hanging; a task cancelled before start never opens a socket.
 //
 
 @preconcurrency import Network
@@ -28,40 +30,44 @@ extension GeminiLiveWebSocket {
         )
         self.connection = connection
 
+        try Task.checkCancellation()
+        let gate = GeminiLiveConnectGate()
+        let queue = self.queue
+        let diagnosticHandler = self.diagnosticHandler
+
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                connection.stateUpdateHandler = { state in
-                    switch state {
-                    case .setup: self.diagnosticHandler?("setup")
-                    case .preparing: self.diagnosticHandler?("preparing")
-                    case .ready: self.diagnosticHandler?("ready")
-                    case .waiting(let error):
-                        self.diagnosticHandler?("waiting: \(error.localizedDescription)")
-                    case .failed(let error):
-                        self.diagnosticHandler?("failed: \(error.localizedDescription)")
-                    case .cancelled: self.diagnosticHandler?("cancelled")
-                    @unknown default: self.diagnosticHandler?("unknown")
+                queue.async {
+                    guard gate.install(continuation) else { return }
+                    connection.stateUpdateHandler = { state in
+                        diagnosticHandler?(describeGeminiLiveConnectState(state))
+                        switch state {
+                        case .ready:
+                            connection.stateUpdateHandler = nil
+                            gate.resume(with: .success(()))
+                        case .waiting(let error), .failed(let error):
+                            // Network.framework parks in .waiting indefinitely while the path is
+                            // unavailable; during connect that is a failure, not a pause.
+                            connection.stateUpdateHandler = nil
+                            connection.cancel()
+                            gate.resume(with: .failure(
+                                GeminiLiveTranscriptionError.connectionFailed(error.localizedDescription)
+                            ))
+                        case .cancelled:
+                            connection.stateUpdateHandler = nil
+                            gate.resume(with: .failure(GeminiLiveTranscriptionError.cancelled))
+                        default:
+                            break
+                        }
                     }
-                    switch state {
-                    case .ready:
-                        connection.stateUpdateHandler = nil
-                        continuation.resume()
-                    case .failed(let error):
-                        connection.stateUpdateHandler = nil
-                        continuation.resume(
-                            throwing: GeminiLiveTranscriptionError.connectionFailed(error.localizedDescription)
-                        )
-                    case .cancelled:
-                        connection.stateUpdateHandler = nil
-                        continuation.resume(throwing: GeminiLiveTranscriptionError.cancelled)
-                    default:
-                        break
-                    }
+                    connection.start(queue: queue)
                 }
-                connection.start(queue: queue)
             }
         } onCancel: {
-            connection.cancel()
+            queue.async {
+                connection.cancel()
+                gate.resume(with: .failure(GeminiLiveTranscriptionError.cancelled))
+            }
         }
 
         var generator = SystemRandomNumberGenerator()
@@ -88,5 +94,41 @@ extension GeminiLiveWebSocket {
             expectedAccept: handshake.expectedAccept
         )
         diagnosticHandler?("upgrade accepted")
+    }
+}
+
+/// Resumes the connect continuation exactly once. Every member is touched only on the
+/// WebSocket's serial queue, so cancellation that races `start` is ordered deterministically.
+private nonisolated final class GeminiLiveConnectGate: @unchecked Sendable {
+    private var continuation: CheckedContinuation<Void, any Error>?
+    private var resolved = false
+
+    /// Returns false when cancellation already resolved the connect before it started.
+    func install(_ continuation: CheckedContinuation<Void, any Error>) -> Bool {
+        guard !resolved else {
+            continuation.resume(throwing: GeminiLiveTranscriptionError.cancelled)
+            return false
+        }
+        self.continuation = continuation
+        return true
+    }
+
+    func resume(with result: Result<Void, any Error>) {
+        guard !resolved else { return }
+        resolved = true
+        continuation?.resume(with: result)
+        continuation = nil
+    }
+}
+
+private nonisolated func describeGeminiLiveConnectState(_ state: NWConnection.State) -> String {
+    switch state {
+    case .setup: return "setup"
+    case .preparing: return "preparing"
+    case .ready: return "ready"
+    case .waiting(let error): return "waiting: \(error.localizedDescription)"
+    case .failed(let error): return "failed: \(error.localizedDescription)"
+    case .cancelled: return "cancelled"
+    @unknown default: return "unknown"
     }
 }

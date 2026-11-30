@@ -12,6 +12,7 @@ import Speech
 enum LocalTranscriberError: LocalizedError {
     case transcriptionFailed(String)
     case noAudioData
+    case speechAssetsUnavailable(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ enum LocalTranscriberError: LocalizedError {
             return "Transcription failed: \(message)"
         case .noAudioData:
             return "No audio data to transcribe"
+        case .speechAssetsUnavailable(let detail):
+            return "On-device speech model is not installed: \(detail)"
         }
     }
 }
@@ -55,9 +58,10 @@ final class LocalTranscriber {
         await logInfo("SpeechAnalyzer warm-up: starting")
         let start = Date()
 
+        // Same preset as startStreaming so the warmed model is the one streaming uses.
         let transcriber = SpeechTranscriber(
             locale: Locale(identifier: "en_US"),
-            preset: .transcription
+            preset: .progressiveTranscription
         )
         let options = SpeechAnalyzer.Options(
             priority: .userInitiated,
@@ -128,7 +132,13 @@ final class LocalTranscriber {
                 + "\(analyzerFormat.sampleRate)Hz/\(analyzerFormat.channelCount)ch"
         )
 
-        try await analyzer.prepareToAnalyze(in: analyzerFormat)
+        do {
+            try await analyzer.prepareToAnalyze(in: analyzerFormat)
+        } catch {
+            // Checked only on failure so the normal start path pays no extra latency.
+            try await requireInstalledSpeechAssets(for: transcriber)
+            throw error
+        }
         try await analyzer.start(inputSequence: analyzerInputs)
 
         await MainActor.run {
@@ -140,11 +150,32 @@ final class LocalTranscriber {
         await logInfo("Streaming transcription started")
     }
 
+    /// After a prepare failure, replace the opaque analyzer error with a clear reason when the
+    /// locale's SpeechTranscriber model is unsupported, not downloaded, or still downloading.
+    private nonisolated func requireInstalledSpeechAssets(for transcriber: SpeechTranscriber) async throws {
+        switch await AssetInventory.status(forModules: [transcriber]) {
+        case .installed:
+            return
+        case .downloading:
+            throw LocalTranscriberError.speechAssetsUnavailable("en_US model is still downloading")
+        case .supported:
+            throw LocalTranscriberError.speechAssetsUnavailable("en_US model is not downloaded")
+        case .unsupported:
+            throw LocalTranscriberError.speechAssetsUnavailable("en_US is not supported on this Mac")
+        @unknown default:
+            return
+        }
+    }
+
     private nonisolated func makeAnalyzerInputStream(
         from chunks: AsyncStream<CapturedAudioChunk>,
         adapter: SpeechAnalyzerInputAdapter
     ) -> AsyncThrowingStream<AnalyzerInput, Error> {
-        AsyncThrowingStream(bufferingPolicy: .bufferingNewest(64)) { continuation in
+        // Inputs accumulate while prepareToAnalyze loads the model (can exceed 1 s cold);
+        // a 64-entry bound silently dropped the opening words. Match the Live capture queue.
+        AsyncThrowingStream(
+            bufferingPolicy: .bufferingNewest(StreamingCaptureBufferPolicy.maximumPendingChunks)
+        ) { continuation in
             let conversionTask = Task {
                 do {
                     for await chunk in chunks {

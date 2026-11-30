@@ -18,7 +18,8 @@ extension GeminiLiveAudioEncoder {
         if let converter {
             let ratio = targetFormat.sampleRate / buffer.format.sampleRate
             let frameCapacity = AVAudioFrameCount(
-                max(1, ceil(Double(buffer.frameLength) * ratio) + 1)
+                // Headroom for frames the converter held back last call.
+                max(1, ceil(Double(buffer.frameLength) * ratio) + 64)
             )
             guard let converted = AVAudioPCMBuffer(
                 pcmFormat: targetFormat,
@@ -50,8 +51,10 @@ extension GeminiLiveAudioEncoder {
             pcmBuffer = buffer
         }
 
-        guard pcmBuffer.frameLength > 0,
-              let channels = pcmBuffer.int16ChannelData else {
+        // A resampler may legitimately hold every frame of a small buffer
+        // until the next call; that is not a failure.
+        guard pcmBuffer.frameLength > 0 else { return Data() }
+        guard let channels = pcmBuffer.int16ChannelData else {
             throw GeminiLiveTranscriptionError.invalidInputFormat
         }
         return Data(bytes: channels[0], count: Int(pcmBuffer.frameLength) * 2)

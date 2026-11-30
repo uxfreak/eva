@@ -133,7 +133,40 @@ private final class LegacySpeechAnalyzerInputConverter: SpeechAnalyzerInputConve
         return [AnalyzerInput(buffer: converted)]
     }
 
+    /// Drain the resampler's retained tail with .endOfStream. Without this the last few
+    /// milliseconds of the final word stay inside AVAudioConverter and never reach SpeechAnalyzer.
     nonisolated func flush() throws -> [AnalyzerInput] {
-        []
+        guard let converter else { return [] }
+
+        var inputs: [AnalyzerInput] = []
+        while true {
+            guard let converted = AVAudioPCMBuffer(
+                pcmFormat: analyzerFormat,
+                frameCapacity: 4_096
+            ) else {
+                throw SpeechAnalyzerInputAdapterError.unsupportedFormat
+            }
+
+            var conversionError: NSError?
+            let status = converter.convert(to: converted, error: &conversionError) { _, inputStatus in
+                inputStatus.pointee = .endOfStream
+                return nil
+            }
+
+            if let conversionError {
+                throw SpeechAnalyzerInputAdapterError.conversionFailed(
+                    conversionError.localizedDescription
+                )
+            }
+            guard status != .error else {
+                throw SpeechAnalyzerInputAdapterError.conversionFailed("AVAudioConverter returned an error")
+            }
+            if converted.frameLength > 0 {
+                inputs.append(AnalyzerInput(buffer: converted))
+            }
+            if status == .endOfStream || converted.frameLength == 0 {
+                return inputs
+            }
+        }
     }
 }

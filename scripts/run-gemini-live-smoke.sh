@@ -34,6 +34,7 @@ xcrun swiftc \
   "$project_root/eva/ValidateGeminiWebSocketHandshake.swift" \
   "$project_root/eva/EncodeGeminiWebSocketFrame.swift" \
   "$project_root/eva/DecodeGeminiWebSocketFrame.swift" \
+  "$project_root/eva/DescribeGeminiWebSocketClose.swift" \
   "$project_root/eva/GeminiLiveWebSocket.swift" \
   "$project_root/eva/GeminiLiveWebSocket+Connect.swift" \
   "$project_root/eva/GeminiLiveWebSocket+Send.swift" \
