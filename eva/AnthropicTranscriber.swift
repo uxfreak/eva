@@ -66,6 +66,11 @@ final class AnthropicTranscriber: ObservableObject {
     private var endpointRevision: UInt64 = 0
     private var sessionFailure: String?
 
+    /// Bumped by every cleanup. Work that awaited across a cleanup (an old
+    /// session's stop, a late send callback) sees a different generation and
+    /// must not touch the newer session's socket or state.
+    private var generation: UInt64 = 0
+
     // PCM conversion state
     private var converter: AVAudioConverter?
     private var targetFormat: AVAudioFormat?
@@ -229,8 +234,11 @@ final class AnthropicTranscriber: ObservableObject {
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 6
-        configuration.timeoutIntervalForResource = 15
+        // For a WebSocket task the resource timeout bounds the socket's whole
+        // life, so it must outlast the longest dictation. Liveness is covered by
+        // the 8 s keepalive and by failure callbacks.
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 600
         let session = URLSession(configuration: configuration)
         let ws = session.webSocketTask(with: request)
         self.webSocketSession = session
@@ -291,7 +299,8 @@ final class AnthropicTranscriber: ObservableObject {
         ws.send(.data(pcmData)) { error in
             if let error {
                 Task { @MainActor [weak self] in
-                    self?.failSession("audio send failed: \(error.localizedDescription)")
+                    guard let self, self.webSocketTask === ws else { return }
+                    self.failSession("audio send failed: \(error.localizedDescription)")
                 }
             }
         }
@@ -301,6 +310,7 @@ final class AnthropicTranscriber: ObservableObject {
     func stopStreaming() async -> String {
         guard !finalizing else { return accumulated }
         finalizing = true
+        let sessionGeneration = generation
 
         logInfo("AnthropicTranscriber: finalizing...")
 
@@ -321,6 +331,7 @@ final class AnthropicTranscriber: ObservableObject {
         // Send CloseStream
         if let ws = webSocketTask {
             try? await ws.send(.string("{\"type\":\"CloseStream\"}"))
+            guard generation == sessionGeneration else { return "" }
             finalized = true
         }
 
@@ -330,8 +341,12 @@ final class AnthropicTranscriber: ObservableObject {
         // reflected promptly. Keep the same three-second safety ceiling while
         // reducing avoidable post-transcription scheduling latency.
         for _ in 0..<120 where endpointRevision == endpointRevisionBeforeClose {
+            guard !Task.isCancelled else { break }
             try? await Task.sleep(for: .milliseconds(25))
         }
+        // Cancelled or superseded while waiting: this stop no longer owns the
+        // transcriber, so it must not clean up a newer session.
+        guard generation == sessionGeneration else { return "" }
 
         if endpointRevision == endpointRevisionBeforeClose {
             logWarning("AnthropicTranscriber: final endpoint timed out after CloseStream")
@@ -418,7 +433,8 @@ final class AnthropicTranscriber: ObservableObject {
                 ws.send(.string("{\"type\":\"KeepAlive\"}")) { error in
                     guard let error else { return }
                     Task { @MainActor [weak self] in
-                        self?.failSession("keepalive failed: \(error.localizedDescription)")
+                        guard let self, self.webSocketTask === ws else { return }
+                        self.failSession("keepalive failed: \(error.localizedDescription)")
                     }
                 }
             }
@@ -466,6 +482,7 @@ final class AnthropicTranscriber: ObservableObject {
     // MARK: - Cleanup
 
     private func cleanup() {
+        generation &+= 1
         keepaliveTimer?.invalidate()
         keepaliveTimer = nil
         receiveTask?.cancel()

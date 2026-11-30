@@ -48,6 +48,10 @@ final class IndependentAudioInputCapture: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     nonisolated(unsafe) private var handler: BufferHandler?
     nonisolated(unsafe) private var loggedFirstFormat = false
+    /// One resampler per capture, touched only on `callbackQueue`. Reusing it
+    /// keeps filter history and buffered tail frames across callbacks; a fresh
+    /// converter per buffer clicks and drops samples at every boundary.
+    nonisolated(unsafe) private var converter: AVAudioConverter?
 
     let format: AVAudioFormat
     let deviceName: String
@@ -153,11 +157,15 @@ extension IndependentAudioInputCapture: AVCaptureAudioDataOutputSampleBufferDele
         if sourceFormat == format {
             deliveredBuffer = sourceBuffer
         } else {
-            guard let converter = AVAudioConverter(from: sourceFormat, to: format) else { return }
+            if converter?.inputFormat != sourceFormat {
+                converter = AVAudioConverter(from: sourceFormat, to: format)
+            }
+            guard let converter else { return }
             let ratio = format.sampleRate / sourceFormat.sampleRate
+            // Headroom for frames the converter held back on the previous call.
             guard let converted = AVAudioPCMBuffer(
                 pcmFormat: format,
-                frameCapacity: AVAudioFrameCount(max(1, ceil(Double(frameCount) * ratio) + 1))
+                frameCapacity: AVAudioFrameCount(max(1, ceil(Double(frameCount) * ratio) + 64))
             ) else { return }
             var conversionError: NSError?
             var suppliedInput = false

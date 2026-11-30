@@ -126,8 +126,12 @@ func reduceDictationSession(
         }
 
     case .liveTranscript(_, let text):
+        // Live text counts only while resolution is waiting on Live for sealed
+        // speech. Once the session fell back to the recorded route (or was not
+        // released yet), a late Live result must not race the fallback.
         guard state.delivery == .idle,
-              state.resolution != .readyToDeliver else { break }
+              state.resolution == .waitingForLive,
+              state.capture == .sealed(hasSpeech: true) else { break }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             next.live = .failed("Live returned an empty transcript")

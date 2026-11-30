@@ -30,6 +30,12 @@ struct DictationSessionContractTests {
         try siriRemoteBackIsEdgeTriggeredAndIndependentOfMicrophone()
         try siriRemotePostReleaseBounceIsSuppressed()
         try startupBufferPreservesObservedGeminiConnectionWindow()
+        try lateLiveTranscriptCannotRaceRecordedFallback()
+        try liveTranscriptBeforeSealIsIgnored()
+        try liveStillConnectingAtSealResolvesEitherWay()
+        try microphoneFailureDuringStartupFinishesAsFailure()
+        try emptyRecordedTranscriptFailsWithoutDelivery()
+        try failureWhileDeliveryPendingIsIgnored()
         print("Dictation session contract tests passed")
     }
 
@@ -279,5 +285,98 @@ struct DictationSessionContractTests {
             ) == 314,
             "Startup queue sizing no longer rounds the required chunk count up"
         )
+    }
+
+    /// Releases a live session with sealed speech while Live is still streaming.
+    private static func releasedLiveSession(_ id: UUID) -> DictationSessionState {
+        var state = DictationSessionState.idle
+        _ = apply(.begin(sessionID: id, wantsLive: true), to: &state)
+        _ = apply(.captureStarted(sessionID: id), to: &state)
+        _ = apply(.liveStarted(sessionID: id), to: &state)
+        _ = apply(.releaseRequested(sessionID: id), to: &state)
+        _ = apply(.captureSealed(sessionID: id, hasSpeech: true), to: &state)
+        return state
+    }
+
+    private static func lateLiveTranscriptCannotRaceRecordedFallback() throws {
+        let id = UUID()
+        var state = releasedLiveSession(id)
+        let fallback = apply(.liveFailed(sessionID: id, reason: "socket closed"), to: &state)
+        try require(fallback == [.transcribeRecorded(sessionID: id)], "Live failure did not start the recorded fallback")
+        let late = apply(.liveTranscript(sessionID: id, text: "late live text"), to: &state)
+        try require(late.isEmpty, "A late Live transcript was delivered while the recorded fallback was running")
+        let recorded = apply(.recordedTranscript(sessionID: id, text: "recorded text"), to: &state)
+        try require(
+            recorded == [.deliver(sessionID: id, text: "recorded text")],
+            "The recorded fallback could not deliver after a late Live transcript"
+        )
+    }
+
+    private static func liveTranscriptBeforeSealIsIgnored() throws {
+        let id = UUID()
+        var state = DictationSessionState.idle
+        _ = apply(.begin(sessionID: id, wantsLive: true), to: &state)
+        _ = apply(.captureStarted(sessionID: id), to: &state)
+        _ = apply(.liveStarted(sessionID: id), to: &state)
+        let early = apply(.liveTranscript(sessionID: id, text: "partial"), to: &state)
+        try require(early.isEmpty, "Live text delivered while the button was still held")
+        try require(state.delivery == .idle, "Early Live text changed delivery state")
+    }
+
+    private static func liveStillConnectingAtSealResolvesEitherWay() throws {
+        for liveSucceeds in [true, false] {
+            let id = UUID()
+            var state = DictationSessionState.idle
+            _ = apply(.begin(sessionID: id, wantsLive: true), to: &state)
+            _ = apply(.captureStarted(sessionID: id), to: &state)
+            _ = apply(.releaseRequested(sessionID: id), to: &state)
+            let sealed = apply(.captureSealed(sessionID: id, hasSpeech: true), to: &state)
+            try require(sealed.isEmpty, "Sealing while Live connects started work too early")
+            try require(state.resolution == .waitingForLive, "Sealing while Live connects did not wait for Live")
+            if liveSucceeds {
+                let started = apply(.liveStarted(sessionID: id), to: &state)
+                try require(started == [.finalizeLive(sessionID: id)], "Late Live start did not finalize at once")
+                let text = apply(.liveTranscript(sessionID: id, text: "hello"), to: &state)
+                try require(text == [.deliver(sessionID: id, text: "hello")], "Late-started Live could not deliver")
+            } else {
+                let failed = apply(.liveFailed(sessionID: id, reason: "timeout"), to: &state)
+                try require(failed == [.transcribeRecorded(sessionID: id)], "Live failure after seal did not fall back")
+            }
+        }
+    }
+
+    private static func microphoneFailureDuringStartupFinishesAsFailure() throws {
+        let id = UUID()
+        var state = DictationSessionState.idle
+        _ = apply(.begin(sessionID: id, wantsLive: true), to: &state)
+        let effects = apply(.transcriptionFailed(sessionID: id, reason: "engine failed"), to: &state)
+        try require(state == .idle, "Microphone failure during startup left the session alive")
+        try require(
+            effects.contains(.finish(sessionID: id, outcome: .failed("engine failed"))),
+            "Microphone failure during startup did not finish as a failure"
+        )
+    }
+
+    private static func emptyRecordedTranscriptFailsWithoutDelivery() throws {
+        let id = UUID()
+        var state = DictationSessionState.idle
+        _ = apply(.begin(sessionID: id, wantsLive: false), to: &state)
+        _ = apply(.captureStarted(sessionID: id), to: &state)
+        _ = apply(.releaseRequested(sessionID: id), to: &state)
+        _ = apply(.captureSealed(sessionID: id, hasSpeech: true), to: &state)
+        let effects = apply(.recordedTranscript(sessionID: id, text: "  \n "), to: &state)
+        try require(!effects.contains { if case .deliver = $0 { return true }; return false }, "Empty transcript was delivered")
+        try require(state == .idle, "Empty transcript left the session alive")
+    }
+
+    private static func failureWhileDeliveryPendingIsIgnored() throws {
+        let id = UUID()
+        var state = releasedLiveSession(id)
+        _ = apply(.liveTranscript(sessionID: id, text: "hello"), to: &state)
+        try require(state.delivery == .pending, "Live transcript did not start delivery")
+        let failed = apply(.transcriptionFailed(sessionID: id, reason: "late"), to: &state)
+        try require(failed.isEmpty, "A late failure interrupted a pending delivery")
+        let done = apply(.deliveryCompleted(sessionID: id), to: &state)
+        try require(done.contains(.finish(sessionID: id, outcome: .delivered)), "Delivery did not complete after a late failure")
     }
 }

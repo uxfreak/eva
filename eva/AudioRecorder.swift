@@ -31,10 +31,12 @@ final class AudioRecorder: ObservableObject {
     private var engine: AVAudioEngine?
     private var independentCapture: IndependentAudioInputCapture?
     private var audioFileWriter: SynchronizedAudioFileWriter?
-    private var bufferContinuation: AsyncStream<CapturedAudioChunk>.Continuation?
-    private let streamingBufferLock = NSLock()
-    private var streamingPublishedChunkCount = 0
-    private var streamingDroppedChunkCount = 0
+    // The continuation and queue counters are shared with capture callbacks on
+    // audio threads, so every access goes through `streamingBufferLock`.
+    nonisolated(unsafe) private var bufferContinuation: AsyncStream<CapturedAudioChunk>.Continuation?
+    nonisolated private let streamingBufferLock = NSLock()
+    nonisolated(unsafe) private var streamingPublishedChunkCount = 0
+    nonisolated(unsafe) private var streamingDroppedChunkCount = 0
 
     private(set) var outputURL: URL?
 
@@ -94,7 +96,7 @@ final class AudioRecorder: ObservableObject {
         let stream = AsyncStream<CapturedAudioChunk>(
             bufferingPolicy: .bufferingNewest(StreamingCaptureBufferPolicy.maximumPendingChunks)
         ) { continuation in
-            self.bufferContinuation = continuation
+            self.setBufferContinuation(continuation)
 
             // A 4096-frame buffer keeps latency below a tenth of a second on
             // typical hardware while substantially reducing callback, conversion,
@@ -123,9 +125,9 @@ final class AudioRecorder: ObservableObject {
             inputNode.removeTap(onBus: 0)
             engine.stop()
             self.engine = nil
-            bufferContinuation?.finish()
-            bufferContinuation = nil
+            finishBufferContinuation()
             sealAudioFileWriter()
+            discardOutputFile()
             inputFormat = nil
             throw RecorderError.engineStartFailed(error.localizedDescription)
         }
@@ -161,7 +163,7 @@ final class AudioRecorder: ObservableObject {
         let stream = AsyncStream<CapturedAudioChunk>(
             bufferingPolicy: .bufferingNewest(StreamingCaptureBufferPolicy.maximumPendingChunks)
         ) { continuation in
-            self.bufferContinuation = continuation
+            self.setBufferContinuation(continuation)
         }
         do {
             try capture.start { [weak self, audioFileWriter] buffer in
@@ -175,9 +177,9 @@ final class AudioRecorder: ObservableObject {
             }
         } catch {
             independentCapture = nil
-            bufferContinuation?.finish()
-            bufferContinuation = nil
+            finishBufferContinuation()
             sealAudioFileWriter()
+            discardOutputFile()
             inputFormat = nil
             throw error
         }
@@ -196,8 +198,7 @@ final class AudioRecorder: ObservableObject {
         independentCapture?.stop()
         independentCapture = nil
 
-        bufferContinuation?.finish()
-        bufferContinuation = nil
+        finishBufferContinuation()
         sealAudioFileWriter()
         inputFormat = nil
 
@@ -218,6 +219,24 @@ final class AudioRecorder: ObservableObject {
         )
     }
 
+    private func setBufferContinuation(
+        _ continuation: AsyncStream<CapturedAudioChunk>.Continuation
+    ) {
+        streamingBufferLock.lock()
+        bufferContinuation = continuation
+        streamingBufferLock.unlock()
+    }
+
+    /// Detach under the lock so a callback in flight either publishes before
+    /// the stream ends or sees no continuation; finish outside the lock.
+    private func finishBufferContinuation() {
+        streamingBufferLock.lock()
+        let continuation = bufferContinuation
+        bufferContinuation = nil
+        streamingBufferLock.unlock()
+        continuation?.finish()
+    }
+
     private func resetStreamingBufferDiagnostics() {
         streamingBufferLock.lock()
         streamingPublishedChunkCount = 0
@@ -225,7 +244,7 @@ final class AudioRecorder: ObservableObject {
         streamingBufferLock.unlock()
     }
 
-    private func publishStreamingChunk(
+    nonisolated private func publishStreamingChunk(
         _ chunk: CapturedAudioChunk,
         continuation: AsyncStream<CapturedAudioChunk>.Continuation? = nil
     ) {
@@ -241,7 +260,7 @@ final class AudioRecorder: ObservableObject {
         }
     }
 
-    private func updateAudioLevel(from buffer: AVAudioPCMBuffer) {
+    nonisolated private func updateAudioLevel(from buffer: AVAudioPCMBuffer) {
         guard let channelData = buffer.floatChannelData?[0] else { return }
         let frameLength = Int(buffer.frameLength)
         guard frameLength > 0 else { return }
@@ -302,6 +321,7 @@ final class AudioRecorder: ObservableObject {
             inputNode.removeTap(onBus: 0)
             self.engine = nil
             sealAudioFileWriter()
+            discardOutputFile()
             inputFormat = nil
             throw RecorderError.engineStartFailed(error.localizedDescription)
         }
@@ -340,6 +360,7 @@ final class AudioRecorder: ObservableObject {
         } catch {
             independentCapture = nil
             sealAudioFileWriter()
+            discardOutputFile()
             inputFormat = nil
             throw error
         }
@@ -376,14 +397,21 @@ final class AudioRecorder: ObservableObject {
         engine = nil
         independentCapture?.stop()
         independentCapture = nil
-        bufferContinuation?.finish()
-        bufferContinuation = nil
+        finishBufferContinuation()
         sealAudioFileWriter()
         inputFormat = nil
 
         isRecording = false
         audioLevel = 0.0
         return url
+    }
+
+    /// A start that failed after creating its WAV header owns that file; nobody
+    /// else will learn its URL, so remove it here.
+    private func discardOutputFile() {
+        guard let url = outputURL else { return }
+        outputURL = nil
+        try? FileManager.default.removeItem(at: url)
     }
 
     /// Close the underlying AVAudioFile synchronously even when an engine tap

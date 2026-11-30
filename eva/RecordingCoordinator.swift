@@ -37,6 +37,26 @@ final class RecordingCoordinator: ObservableObject {
     private var activeSessionID: UUID?
     private var geminiLiveCircuitBreaker = GeminiLiveCircuitBreakerState.closed
 
+    /// The Gemini Live transcriber owned by the current session. Each session
+    /// creates its own, so a stale session's completion, failure or cancel can
+    /// only ever touch the instance it captured, never a newer session's.
+    private var liveTranscriber: GeminiLiveTranscriber?
+
+    /// Clipboard restore that waits for the target app to read Eva's Cmd+V.
+    private var pendingClipboardRestore: PendingClipboardRestore?
+
+    private struct PendingClipboardRestore {
+        let id: UUID
+        let snapshot: EvaPasteboardSnapshot
+        let changeCount: Int
+        let task: Task<Void, Never>
+    }
+
+    /// Apps read the pasteboard asynchronously after Cmd+V. Electron apps,
+    /// remote desktops and busy apps can take several hundred milliseconds,
+    /// so the user's clipboard comes back only after this delay.
+    private static let clipboardRestoreDelay = Duration.milliseconds(750)
+
     /// Keep the audio tap alive long enough to flush at least two 4096-frame
     /// buffers at 48 kHz after a push-to-talk release. This protects the final
     /// phoneme without adding an open-ended silence detector to the hot path.
@@ -329,37 +349,53 @@ final class RecordingCoordinator: ObservableObject {
                 feedback.feedbackRecordingStarted()
                 startEscapeMonitor()
 
-                cloudStartTask = Task {
-                    if self.isAnthropicSession {
-                        try await AnthropicTranscriber.shared.startStreaming(inputFormat: format)
+                // Freeze the route for this session's tasks; they must never
+                // read coordinator flags that a later session may change.
+                let live = isGeminiLiveSession ? GeminiLiveTranscriber() : nil
+                liveTranscriber = live
+                let mode = activeGeminiTranscriptionMode
+                let startTask = Task {
+                    if let live {
+                        try await live.startStreaming(inputFormat: format, mode: mode)
                     } else {
-                        try await GeminiLiveTranscriber.shared.startStreaming(
-                            inputFormat: format,
-                            mode: self.activeGeminiTranscriptionMode
-                        )
+                        try await AnthropicTranscriber.shared.startStreaming(inputFormat: format)
                     }
                 }
-
-                try await cloudStartTask?.value
+                cloudStartTask = startTask
+                do {
+                    try await startTask.value
+                } catch {
+                    // Only the Live route failed; microphone capture continues.
+                    handleLiveStartupFailure(error, sessionID: sessionID, live: live)
+                    return
+                }
                 cloudStartTask = nil
                 try Task.checkCancellation()
-                guard isCurrentSession(sessionID) else { return }
-
-                let startupBuffer = recorder.streamingBufferDiagnostics()
-                if startupBuffer.droppedChunks == 0 {
-                    logInfo(
-                        "AudioRecorder: Live transport ready after retaining "
-                        + "\(startupBuffer.publishedChunks) opening chunks"
-                    )
-                } else {
-                    logWarning(
-                        "AudioRecorder: Live transport setup dropped "
-                        + "\(startupBuffer.droppedChunks) of "
-                        + "\(startupBuffer.publishedChunks) opening chunks"
-                    )
+                guard isCurrentSession(sessionID) else {
+                    live?.cancel()
+                    return
                 }
 
-                if isGeminiLiveSession {
+                let startupBuffer = recorder.streamingBufferDiagnostics()
+                guard startupBuffer.droppedChunks == 0 else {
+                    // The opening words are gone from the stream, but the WAV
+                    // has them all. Use the recorded route after release.
+                    handleLiveStartupFailure(
+                        LiveOpeningAudioLost(
+                            dropped: startupBuffer.droppedChunks,
+                            published: startupBuffer.publishedChunks
+                        ),
+                        sessionID: sessionID,
+                        live: live
+                    )
+                    return
+                }
+                logInfo(
+                    "AudioRecorder: Live transport ready after retaining "
+                    + "\(startupBuffer.publishedChunks) opening chunks"
+                )
+
+                if live != nil {
                     geminiLiveCircuitBreaker = reduceGeminiLiveCircuitBreaker(
                         geminiLiveCircuitBreaker,
                         .startupSucceeded
@@ -371,10 +407,10 @@ final class RecordingCoordinator: ObservableObject {
                 bufferForwardingTask = Task {
                     for await chunk in bufferStream {
                         guard !Task.isCancelled else { break }
-                        if self.isAnthropicSession {
-                            AnthropicTranscriber.shared.feedBuffer(chunk.buffer)
+                        if let live {
+                            try await live.feedBuffer(chunk.buffer)
                         } else {
-                            try await GeminiLiveTranscriber.shared.feedBuffer(chunk.buffer)
+                            AnthropicTranscriber.shared.feedBuffer(chunk.buffer)
                         }
                     }
                 }
@@ -407,43 +443,67 @@ final class RecordingCoordinator: ObservableObject {
                 cancelCurrentSession(reason: .user)
             }
         } catch {
-            cloudStartTask?.cancel()
-            cloudStartTask = nil
-            bufferForwardingTask?.cancel()
-            bufferForwardingTask = nil
-            AnthropicTranscriber.shared.cancel()
-            GeminiLiveTranscriber.shared.cancel()
+            // Permission, microphone or engine failure: nothing usable was
+            // captured. A stale session's failure must not touch shared state.
             guard isCurrentSession(sessionID) else { return }
+            deleteTemporaryAudio(at: recorder.stopAll())
+            logError("Recording could not start: \(error.localizedDescription)")
+            let effects = advance(.transcriptionFailed(
+                sessionID: sessionID,
+                reason: error.localizedDescription
+            ))
+            dispatchResolutionEffects(effects, sessionID: sessionID)
+        }
+    }
 
-            if isAnthropicSession || isGeminiLiveSession {
-                let wasGeminiLive = isGeminiLiveSession
-                if wasGeminiLive {
-                    let breaker = reduceGeminiLiveCircuitBreaker(
-                        geminiLiveCircuitBreaker,
-                        .startupFailed(at: Date())
-                    )
-                    geminiLiveCircuitBreaker = breaker.state
-                    if breaker.didOpen {
-                        logWarning("Gemini Live circuit opened for 60s after repeated startup failures")
-                    }
-                }
-                isAnthropicSession = false
-                isGeminiLiveSession = false
-                let fallback = wasGeminiLive ? "Recorded Gemini" : "local SpeechAnalyzer"
-                logWarning("Cloud Live startup failed while capture remains active; \(fallback) will run only after release: \(error.localizedDescription)")
-                let effects = advance(.liveFailed(
-                    sessionID: sessionID,
-                    reason: error.localizedDescription
-                ))
-                dispatchResolutionEffects(effects, sessionID: sessionID)
-            } else {
-                let effects = advance(.transcriptionFailed(
-                    sessionID: sessionID,
-                    reason: error.localizedDescription
-                ))
-                dispatchResolutionEffects(effects, sessionID: sessionID)
+    /// The Live route failed to start (or lost opening audio) while capture
+    /// continues. Identity is checked before any shared state is touched.
+    private func handleLiveStartupFailure(
+        _ error: Error,
+        sessionID: UUID,
+        live: GeminiLiveTranscriber?
+    ) {
+        live?.cancel()
+        guard isCurrentSession(sessionID), !Task.isCancelled else { return }
+
+        cloudStartTask = nil
+        if live == nil {
+            AnthropicTranscriber.shared.cancel()
+        }
+        if liveTranscriber === live {
+            liveTranscriber = nil
+        }
+        let wasGeminiLive = live != nil
+        if wasGeminiLive {
+            let breaker = reduceGeminiLiveCircuitBreaker(
+                geminiLiveCircuitBreaker,
+                .startupFailed(at: Date())
+            )
+            geminiLiveCircuitBreaker = breaker.state
+            if breaker.didOpen {
+                logWarning("Gemini Live circuit opened for 60s after repeated startup failures")
             }
         }
+        isAnthropicSession = false
+        isGeminiLiveSession = false
+        let fallback = wasGeminiLive ? "Recorded Gemini" : "local SpeechAnalyzer"
+        logWarning("Cloud Live startup failed while capture remains active; \(fallback) will run only after release: \(error.localizedDescription)")
+        let effects = advance(.liveFailed(
+            sessionID: sessionID,
+            reason: error.localizedDescription
+        ))
+        dispatchResolutionEffects(effects, sessionID: sessionID)
+    }
+
+    /// Non-nil when the capture-to-Live queue dropped audio, so the Live text
+    /// would be missing words that the sealed WAV still has.
+    private func liveAudioLossDescription() -> String? {
+        let diagnostics = recorder.streamingBufferDiagnostics()
+        guard diagnostics.droppedChunks > 0 else { return nil }
+        return LiveOpeningAudioLost(
+            dropped: diagnostics.droppedChunks,
+            published: diagnostics.publishedChunks
+        ).localizedDescription
     }
 
     private func stopDuringStartIfPossible() {
@@ -458,6 +518,7 @@ final class RecordingCoordinator: ObservableObject {
     }
 
     private func startEscapeMonitor() {
+        guard escapeMonitor == nil else { return }
         escapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Escape key
                 self?.cancelCurrentSession(reason: .escapeKey)
@@ -507,8 +568,11 @@ final class RecordingCoordinator: ObservableObject {
             deleteTemporaryAudio(at: retainedAudioURL)
         }
         retainedAudioURL = nil
-        AnthropicTranscriber.shared.cancel()
-        GeminiLiveTranscriber.shared.cancel()
+        if isAnthropicSession {
+            AnthropicTranscriber.shared.cancel()
+        }
+        liveTranscriber?.cancel()
+        liveTranscriber = nil
         if isStreamingSession {
             Task { @MainActor in
                 _ = try? await LocalTranscriber.shared.stopStreaming()
@@ -532,7 +596,8 @@ final class RecordingCoordinator: ObservableObject {
         guard phase == .recording,
               let sessionID = activeSessionID,
               isCurrentSession(sessionID) else { return }
-        stopEscapeMonitor()
+        // Escape stays armed until the session finishes, so it can also cancel
+        // Live finalization and the recorded/local fallback.
         let effects = advance(.releaseRequested(sessionID: sessionID))
         guard effects.contains(.sealCapture(sessionID: sessionID)) else { return }
         setIndicatorState(.transcribing)
@@ -667,11 +732,12 @@ final class RecordingCoordinator: ObservableObject {
         // Let every buffer already accepted by AudioRecorder reach the socket
         // before sending CloseStream.
         try? await bufferForwardingTask?.value
+        guard isCurrentSession(sessionID), !Task.isCancelled else { return }
         bufferForwardingTask = nil
 
         let text = await AnthropicTranscriber.shared.stopStreaming()
-        isAnthropicSession = false
         guard isCurrentSession(sessionID), !Task.isCancelled else { return }
+        isAnthropicSession = false
 
         let elapsed = Date().timeIntervalSince(start)
         logInfo("Anthropic transcription finalized in \(String(format: "%.2f", elapsed))s (\(text.count) chars)")
@@ -681,6 +747,9 @@ final class RecordingCoordinator: ObservableObject {
                 sessionID: sessionID,
                 reason: "Anthropic Live returned no final text"
             ))
+        } else if let loss = liveAudioLossDescription() {
+            logWarning("Anthropic Live text is incomplete; using the sealed recording: \(loss)")
+            effects = advance(.liveFailed(sessionID: sessionID, reason: loss))
         } else {
             effects = advance(.liveTranscript(sessionID: sessionID, text: text))
         }
@@ -692,26 +761,46 @@ final class RecordingCoordinator: ObservableObject {
     /// prerecorded Gemini path, which in turn retains the local fallback.
     private func finalizeGeminiLiveTranscription(sessionID: UUID) async {
         guard isCurrentSession(sessionID), !Task.isCancelled else { return }
+        guard let live = liveTranscriber else {
+            let effects = advance(.liveFailed(
+                sessionID: sessionID,
+                reason: "Gemini Live session was not available for finalization"
+            ))
+            dispatchResolutionEffects(effects, sessionID: sessionID)
+            return
+        }
         do {
             // AudioRecorder closes its AsyncStream only after its final accepted
             // buffer. Awaiting this task guarantees activityEnd cannot overtake it.
             try await bufferForwardingTask?.value
+            guard isCurrentSession(sessionID), !Task.isCancelled else {
+                live.cancel()
+                return
+            }
             bufferForwardingTask = nil
 
             let finalizationStart = Date()
-            let text = try await GeminiLiveTranscriber.shared.stopStreaming()
-            isGeminiLiveSession = false
+            let text = try await live.stopStreaming()
             guard isCurrentSession(sessionID), !Task.isCancelled else { return }
+            isGeminiLiveSession = false
+            liveTranscriber = nil
             let elapsed = Date().timeIntervalSince(finalizationStart)
             logInfo("Gemini Live transcription finalized in \(String(format: "%.2f", elapsed))s (\(text.count) chars)")
+            if let loss = liveAudioLossDescription() {
+                logWarning("Gemini Live text is incomplete; using recorded Gemini transcription: \(loss)")
+                let effects = advance(.liveFailed(sessionID: sessionID, reason: loss))
+                dispatchResolutionEffects(effects, sessionID: sessionID)
+                return
+            }
             let effects = advance(.liveTranscript(sessionID: sessionID, text: text))
             dispatchResolutionEffects(effects, sessionID: sessionID)
         } catch {
+            live.cancel()
+            guard isCurrentSession(sessionID), !Task.isCancelled else { return }
             bufferForwardingTask?.cancel()
             bufferForwardingTask = nil
-            GeminiLiveTranscriber.shared.cancel()
+            liveTranscriber = nil
             isGeminiLiveSession = false
-            guard isCurrentSession(sessionID), !Task.isCancelled else { return }
             logWarning("Gemini Live failed; using recorded Gemini transcription: \(error.localizedDescription)")
             let effects = advance(.liveFailed(
                 sessionID: sessionID,
@@ -798,8 +887,11 @@ final class RecordingCoordinator: ObservableObject {
             case .cancelLive(let effectSessionID) where effectSessionID == sessionID:
                 bufferForwardingTask?.cancel()
                 bufferForwardingTask = nil
-                AnthropicTranscriber.shared.cancel()
-                GeminiLiveTranscriber.shared.cancel()
+                if isAnthropicSession {
+                    AnthropicTranscriber.shared.cancel()
+                }
+                liveTranscriber?.cancel()
+                liveTranscriber = nil
 
             case .cancelRecordedTranscription(let effectSessionID) where effectSessionID == sessionID:
                 resolutionTask?.cancel()
@@ -827,22 +919,32 @@ final class RecordingCoordinator: ObservableObject {
         feedback.feedbackTranscribingStop()
 
         let pasteboard = NSPasteboard.general
-        let originalClipboard = EvaPasteboardSnapshot.capture(from: pasteboard)
-        let evaClipboardChangeCount = copyToClipboard(text, on: pasteboard)
-        defer {
-            if originalClipboard.restore(
-                to: pasteboard,
-                ifChangeCountIs: evaClipboardChangeCount
-            ) {
-                logDebug("Restored original clipboard transaction")
-            } else {
-                logDebug("Clipboard changed outside Eva; preserving newer contents")
-            }
+        // While an earlier delivery's restore is still waiting, the pasteboard
+        // holds Eva's previous transcript; the user's clipboard is its snapshot.
+        let originalClipboard: EvaPasteboardSnapshot
+        if let pending = pendingClipboardRestore {
+            pending.task.cancel()
+            pendingClipboardRestore = nil
+            originalClipboard = pending.changeCount == pasteboard.changeCount
+                ? pending.snapshot
+                : EvaPasteboardSnapshot.capture(from: pasteboard)
+        } else {
+            originalClipboard = EvaPasteboardSnapshot.capture(from: pasteboard)
         }
+        let evaClipboardChangeCount = copyToClipboard(text, on: pasteboard)
         setIndicatorState(.success)
 
         logDebug("Attempting identity-gated paste to PID \(lastFrontmostPID)")
-        guard await pasteText(text), isCurrentSession(sessionID), !Task.isCancelled else { return }
+        let pasted = await pasteText(text)
+        if pasted {
+            // Cmd+V is on its way: the target app may read the pasteboard at
+            // any point in the next few hundred milliseconds, whatever happens
+            // to this session. Restore only after that window.
+            scheduleClipboardRestore(originalClipboard, ifChangeCountIs: evaClipboardChangeCount)
+        } else {
+            restoreClipboard(originalClipboard, ifChangeCountIs: evaClipboardChangeCount)
+        }
+        guard pasted, isCurrentSession(sessionID), !Task.isCancelled else { return }
         logInfo("Paste completed")
         feedback.feedbackSuccess()
 
@@ -856,6 +958,50 @@ final class RecordingCoordinator: ObservableObject {
         hideIndicator(sessionID: currentSessionID)
         let effects = advance(.deliveryCompleted(sessionID: sessionID))
         dispatchResolutionEffects(effects, sessionID: sessionID)
+    }
+
+    private func scheduleClipboardRestore(
+        _ snapshot: EvaPasteboardSnapshot,
+        ifChangeCountIs changeCount: Int
+    ) {
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
+            // Cancelled only when a newer delivery adopts this snapshot.
+            do {
+                try await Task.sleep(for: Self.clipboardRestoreDelay)
+            } catch {
+                return
+            }
+            guard let self, self.pendingClipboardRestore?.id == id else { return }
+            self.pendingClipboardRestore = nil
+            self.restoreClipboard(snapshot, ifChangeCountIs: changeCount)
+        }
+        pendingClipboardRestore = PendingClipboardRestore(
+            id: id,
+            snapshot: snapshot,
+            changeCount: changeCount,
+            task: task
+        )
+    }
+
+    /// Restore immediately (used at shutdown so quitting never strands Eva's
+    /// transcript on the clipboard).
+    private func flushPendingClipboardRestore() {
+        guard let pending = pendingClipboardRestore else { return }
+        pending.task.cancel()
+        pendingClipboardRestore = nil
+        restoreClipboard(pending.snapshot, ifChangeCountIs: pending.changeCount)
+    }
+
+    private func restoreClipboard(
+        _ snapshot: EvaPasteboardSnapshot,
+        ifChangeCountIs changeCount: Int
+    ) {
+        if snapshot.restore(to: NSPasteboard.general, ifChangeCountIs: changeCount) {
+            logDebug("Restored original clipboard transaction")
+        } else {
+            logDebug("Clipboard changed outside Eva; preserving newer contents")
+        }
     }
 
     /// Quick focus capture - just gets the frontmost app and window info
@@ -877,23 +1023,6 @@ final class RecordingCoordinator: ObservableObject {
             logDebug("No frontmost app found")
         }
         focusedElement = nil
-    }
-
-    /// Full focus capture - includes XPC call for accessibility (used by orb mode)
-    private func captureFocusContext() {
-        captureFocusContextQuick()
-
-        // Check accessibility via helper (which is unsandboxed and can use AX API)
-        let helper = HelperConnection.shared
-        let axTrusted = helper.isAccessibilityTrustedSync()
-
-        if axTrusted {
-            // The helper has accessibility - we don't need focusedElement locally anymore
-            // The helper will provide cursor position via XPC when needed
-            logDebug("Helper has AX access, will use XPC for positioning")
-        } else {
-            logDebug("Helper AX not trusted - accessibility permission needed for helper")
-        }
     }
 
     private func getFrontmostWindowInfo(forPID pid: pid_t) -> (CGWindowID, CGRect) {
@@ -929,9 +1058,16 @@ final class RecordingCoordinator: ObservableObject {
         return (0, .zero)
     }
 
+    /// Clipboard managers skip items marked transient (nspasteboard.org), so
+    /// every dictation does not land in the user's clipboard history.
+    private static let transientPasteboardType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+
     private func copyToClipboard(_ text: String, on pasteboard: NSPasteboard) -> Int {
         pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        item.setData(Data(), forType: Self.transientPasteboardType)
+        pasteboard.writeObjects([item])
         return pasteboard.changeCount
     }
 
@@ -1042,6 +1178,7 @@ final class RecordingCoordinator: ObservableObject {
             hideIndicator(sessionID: currentSessionID)
         }
 
+        stopEscapeMonitor()
         sessionTask = nil
         bufferForwardingTask?.cancel()
         bufferForwardingTask = nil
@@ -1050,6 +1187,18 @@ final class RecordingCoordinator: ObservableObject {
         releaseTailTask?.cancel()
         releaseTailTask = nil
         resolutionTask = nil
+        if isAnthropicSession {
+            AnthropicTranscriber.shared.cancel()
+        }
+        liveTranscriber?.cancel()
+        liveTranscriber = nil
+        // A failure can end the session while the microphone is still open.
+        if recorder.isRecording {
+            let recorderURL = recorder.stopAll()
+            if recorderURL != retainedAudioURL {
+                deleteTemporaryAudio(at: recorderURL)
+            }
+        }
         deleteTemporaryAudio(at: retainedAudioURL)
         retainedAudioURL = nil
         isActive = false
@@ -1088,7 +1237,9 @@ final class RecordingCoordinator: ObservableObject {
         deleteTemporaryAudio(at: retainedAudioURL)
         retainedAudioURL = nil
         AnthropicTranscriber.shared.cancel()
-        GeminiLiveTranscriber.shared.cancel()
+        liveTranscriber?.cancel()
+        liveTranscriber = nil
+        flushPendingClipboardRestore()
         feedback.feedbackTranscribingStop()
         hideIndicator(sessionID: currentSessionID)
         currentSessionID = nil
@@ -1096,5 +1247,15 @@ final class RecordingCoordinator: ObservableObject {
         dictationState = .idle
         isActive = false
         phase = .idle
+    }
+}
+
+/// The capture-to-Live queue overflowed, so Live text would miss words.
+struct LiveOpeningAudioLost: LocalizedError {
+    let dropped: Int
+    let published: Int
+
+    var errorDescription: String? {
+        "Live audio queue dropped \(dropped) of \(published) chunks"
     }
 }
