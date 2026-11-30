@@ -187,10 +187,13 @@ Facet page; a real dictation (simulated fn, spoken by `say`) pasted into TextEdi
 readout went rec → writing, history recorded it. Gemini Live accepts `languageCodes: ["en"]`.
 
 Found: Gemini Live with manual VAD sends interim text only after activityEnd, so live words while
-speaking are not possible on that route. The readout already shows interim text whenever a route
-sends it before release; Codex streaming (docs/codex-reference/codex_stream.mjs, partials every
-~200 ms) is the route that would give live words. Not yet ported.
+speaking are not possible on that route.
 
-Open: Codex streaming route; language for recorded Gemini (request field unverified) and on-device
+Build 11: Codex is a streaming route (CodexLiveTranscriber, URLSessionWebSocketTask). Tested against
+the real stream with scripts/codex-live-smoke: partial words every ~200 ms while speaking, final
+0.8 s after the audio ends. Live words show in the notch readout. If the final is slow, the recorded
+hedge uploads the WAV to Codex /transcribe; if both fail, on-device transcription takes over.
+
+Open: language for recorded Gemini (request field unverified) and on-device
 (SpeechAnalyzer locale is en_US); retry and copied states not yet exercised live; settings window
 recorder fields keep the system look.

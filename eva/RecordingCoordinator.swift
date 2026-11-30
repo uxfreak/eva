@@ -42,7 +42,8 @@ final class RecordingCoordinator: ObservableObject {
     /// The Gemini Live transcriber owned by the current session. Each session
     /// creates its own, so a stale session's completion, failure or cancel can
     /// only ever touch the instance it captured, never a newer session's.
-    private var liveTranscriber: GeminiLiveTranscriber?
+    private var liveTranscriber: (any LiveDictationTranscriber)?
+    private var isCodexSession = false
     /// A set-up, silent Live session kept briefly after a dictation so the next
     /// press skips token, connect and setup. No audio is sent until a press.
     private struct LiveStandby {
@@ -337,9 +338,11 @@ final class RecordingCoordinator: ObservableObject {
         activeGeminiTranscriptionMode = loadGeminiTranscriptionMode()
         activeGeminiTranscriptionTransport = loadGeminiTranscriptionTransport()
         isAnthropicSession = activeTranscriptionBackend == .anthropic
-        isGeminiLiveSession = activeTranscriptionBackend == .gemini
+        isCodexSession = activeTranscriptionBackend == .codex
+        // "Live session" covers both streaming routes: Gemini Live and Codex dictation.
+        isGeminiLiveSession = isCodexSession || (activeTranscriptionBackend == .gemini
             && activeGeminiTranscriptionTransport == .live
-            && allowsGeminiLive(geminiLiveCircuitBreaker, at: Date())
+            && allowsGeminiLive(geminiLiveCircuitBreaker, at: Date()))
         isStreamingSession = activeTranscriptionBackend == .local && useStreamingTranscription
         if let diagnostic = backendResolution.diagnostic {
             logWarning(diagnostic)
@@ -429,8 +432,10 @@ final class RecordingCoordinator: ObservableObject {
                 // Freeze the route for this session's tasks; they must never
                 // read coordinator flags that a later session may change.
                 let mode = activeGeminiTranscriptionMode
-                let standby = isGeminiLiveSession ? takeLiveStandby(mode: mode) : nil
-                let live = isGeminiLiveSession ? (standby?.live ?? GeminiLiveTranscriber()) : nil
+                let codex = isCodexSession
+                let standby = isGeminiLiveSession && !codex ? takeLiveStandby(mode: mode) : nil
+                let live: (any LiveDictationTranscriber)? = !isGeminiLiveSession ? nil
+                    : codex ? CodexLiveTranscriber() : (standby?.live ?? GeminiLiveTranscriber())
                 liveTranscriber = live
                 let languageCode = TranscriptionLanguage.load().code
                 live?.onInterim = { [weak self] text in
@@ -441,7 +446,7 @@ final class RecordingCoordinator: ObservableObject {
                     if let live, let standby {
                         do {
                             try await standby.prepare.value
-                            try await live.begin(inputFormat: format)
+                            try await standby.live.begin(inputFormat: format)
                             logInfo("Gemini Live: started on the standby session")
                             return
                         } catch {
@@ -489,7 +494,7 @@ final class RecordingCoordinator: ObservableObject {
                     + "\(startupBuffer.publishedChunks) opening chunks"
                 )
 
-                if live != nil {
+                if live is GeminiLiveTranscriber {
                     geminiLiveCircuitBreaker = reduceGeminiLiveCircuitBreaker(
                         geminiLiveCircuitBreaker,
                         .startupSucceeded
@@ -555,7 +560,7 @@ final class RecordingCoordinator: ObservableObject {
     private func handleLiveStartupFailure(
         _ error: Error,
         sessionID: UUID,
-        live: GeminiLiveTranscriber?
+        live: (any LiveDictationTranscriber)?
     ) {
         live?.cancel()
         guard isCurrentSession(sessionID), !Task.isCancelled else { return }
@@ -567,7 +572,7 @@ final class RecordingCoordinator: ObservableObject {
         if liveTranscriber === live {
             liveTranscriber = nil
         }
-        let wasGeminiLive = live != nil
+        let wasGeminiLive = live is GeminiLiveTranscriber
         if wasGeminiLive {
             let breaker = reduceGeminiLiveCircuitBreaker(
                 geminiLiveCircuitBreaker,
@@ -913,7 +918,7 @@ final class RecordingCoordinator: ObservableObject {
             switch outcome {
             case .transcript(let text, let source):
                 logInfo("Gemini \(source) transcript won finalization in \(elapsed)s (\(text.count) chars)")
-                armLiveStandby(mode: activeGeminiTranscriptionMode)
+                if !isCodexSession { armLiveStandby(mode: activeGeminiTranscriptionMode) }
                 let effects = advance(.liveTranscript(sessionID: sessionID, text: text))
                 dispatchResolutionEffects(effects, sessionID: sessionID)
             case .failed(let liveError, let recordedHedgeFailed):
@@ -950,11 +955,12 @@ final class RecordingCoordinator: ObservableObject {
     /// it has not answered after geminiLiveHedgeDelay, run the recorded Gemini
     /// route in parallel on the sealed WAV and take whichever text comes first.
     private func finishLiveWithRecordedHedge(
-        live: GeminiLiveTranscriber,
+        live: any LiveDictationTranscriber,
         audioURL: URL?,
         mode: GeminiTranscriptionMode
     ) async -> LiveFinalizationOutcome {
-        await withTaskGroup(of: HedgeLeg.self) { group in
+        let codex = live is CodexLiveTranscriber
+        return await withTaskGroup(of: HedgeLeg.self) { group in
             group.addTask { @MainActor in
                 do {
                     return .live(.success(try await live.stopStreaming()))
@@ -969,8 +975,14 @@ final class RecordingCoordinator: ObservableObject {
                 } catch {
                     return .recorded(nil)
                 }
-                logInfo("Gemini Live has not finalized; starting recorded hedge")
+                logInfo("\(codex ? "Codex" : "Gemini") Live has not finalized; starting recorded hedge")
                 do {
+                    if codex {
+                        return .recorded(.success(try await transcribeWithCodex(
+                            audioURL: audioURL,
+                            language: TranscriptionLanguage.load().code
+                        )))
+                    }
                     return .recorded(.success(try await transcribeGeminiBeforeDeadline(
                         audioURL: audioURL,
                         mode: mode,
