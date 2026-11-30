@@ -6,7 +6,7 @@
 //  DOES NOT OWN: Microphone capture, provider selection, paste behavior, or file fallback.
 //  INPUTS: Explicit input format, transcript mode, and streamed buffers.
 //  OUTPUTS: One authoritative finalized transcript or typed failure.
-//  INVARIANTS: Setup precedes activityStart; audio precedes activityEnd; interim text is never returned.
+//  INVARIANTS: prepare() (token, socket, setup) precedes begin() (activityStart); audio precedes activityEnd; interim text is never returned.
 //
 
 @preconcurrency import AVFoundation
@@ -17,7 +17,10 @@ final class GeminiLiveTranscriber {
 
     typealias CredentialProvider = @MainActor () -> GeminiCredential?
 
+    typealias TokenProvider = @MainActor (GeminiCredential) async throws -> GeminiLiveEphemeralToken
+
     let credentialProvider: CredentialProvider
+    let tokenProvider: TokenProvider
     var state: GeminiLiveSessionState = .idle
     var webSocket: GeminiLiveWebSocket?
     var receiveTask: Task<Void, Never>?
@@ -33,12 +36,18 @@ final class GeminiLiveTranscriber {
     var audioChunkCount = 0
     /// 16 kHz mono Int16 bytes sent this turn (32,000 per second of audio).
     var audioBytesSent = 0
+    /// Mode the session was set up for; begin() never changes it.
+    var preparedMode: GeminiTranscriptionMode?
 
     init(
         credentialProvider: @escaping CredentialProvider = {
             GeminiTranscriber.shared.credential
+        },
+        tokenProvider: @escaping TokenProvider = { credential in
+            try await GeminiLiveTokenStore.shared.take(credential: credential)
         }
     ) {
         self.credentialProvider = credentialProvider
+        self.tokenProvider = tokenProvider
     }
 }

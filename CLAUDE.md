@@ -57,7 +57,12 @@ xcrun notarytool submit eva-N.zip --keychain-profile neat-canvas-notary --wait
 xcrun stapler staple app/eva.app
 osascript -e 'quit app "eva"'; rm -rf /Applications/eva.app; ditto app/eva.app /Applications/eva.app
 ```
-Build 8 (30 Nov 2026) shipped this way: notarized, stapled, `spctl` accepted.
+Builds 8 and 9 (30 Nov 2026) shipped this way: notarized, stapled, `spctl` accepted.
+Live start latency: `GeminiLiveTokenStore` keeps one token fetched ahead (20-minute open
+window; the default window closes within a minute), and after each Live dictation the
+coordinator keeps a set-up, silent standby session for `geminiLiveStandbyWindow` (30 s;
+the server drops idle sessions between 40 and 70 s). Measure with
+`scripts/gemini-live-standby-smoke` (app's own transcriber; `STANDBY_IDLE` seconds).
 The Gemini key reaches Eva through `~/Library/LaunchAgents/local.kasa.gemini-api-key-env.plist`
 (copies Keychain item `gemini-api-key` into the launchd environment at login).
 Live smoke tests: `GEMINI_API_KEY="$(security find-generic-password -s gemini-api-key -w)" zsh scripts/run-gemini-live-smoke.sh regular`.

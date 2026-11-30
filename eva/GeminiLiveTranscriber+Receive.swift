@@ -13,7 +13,7 @@ import Foundation
 extension GeminiLiveTranscriber {
     func receiveMessages(from webSocket: GeminiLiveWebSocket) async {
         while !Task.isCancelled,
-              state == .connecting || state == .streaming || state == .finalizing {
+              state == .connecting || state == .ready || state == .streaming || state == .finalizing {
             do {
                 let data = try await webSocket.receive()
                 let event = try parseGeminiLiveServerEvent(data)
@@ -21,7 +21,7 @@ extension GeminiLiveTranscriber {
             } catch is CancellationError {
                 break
             } catch {
-                if state == .connecting || state == .streaming || state == .finalizing {
+                if state == .connecting || state == .ready || state == .streaming || state == .finalizing {
                     let liveError = error as? GeminiLiveTranscriptionError
                         ?? .connectionFailed(error.localizedDescription)
                     failSession(liveError)

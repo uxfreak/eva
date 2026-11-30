@@ -41,6 +41,15 @@ final class RecordingCoordinator: ObservableObject {
     /// creates its own, so a stale session's completion, failure or cancel can
     /// only ever touch the instance it captured, never a newer session's.
     private var liveTranscriber: GeminiLiveTranscriber?
+    /// A set-up, silent Live session kept briefly after a dictation so the next
+    /// press skips token, connect and setup. No audio is sent until a press.
+    private struct LiveStandby {
+        let live: GeminiLiveTranscriber
+        let mode: GeminiTranscriptionMode
+        let prepare: Task<Void, any Error>
+        let expiry: Task<Void, Never>
+    }
+    private var liveStandby: LiveStandby?
 
     /// Set when the recorded Gemini hedge already failed during Live
     /// finalization, so the fallback goes straight to local transcription.
@@ -116,6 +125,53 @@ final class RecordingCoordinator: ObservableObject {
 
     private init() {
         setupNotifications()
+        prefetchGeminiLiveToken()
+    }
+
+    /// Fetch the next Live token ahead of the press when Live is the route.
+    private func prefetchGeminiLiveToken() {
+        guard loadTranscriptionBackend() == .gemini,
+              loadGeminiTranscriptionTransport() == .live,
+              let credential = GeminiTranscriber.shared.credential else { return }
+        GeminiLiveTokenStore.shared.prefetch(credential: credential)
+    }
+
+    /// Open a silent Live session for the next press; it closes itself after
+    /// geminiLiveStandbyWindow.
+    private func armLiveStandby(mode: GeminiTranscriptionMode) {
+        cancelLiveStandby()
+        let live = GeminiLiveTranscriber()
+        let prepare = Task { @MainActor in
+            try await live.prepare(mode: mode)
+        }
+        let expiry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: geminiLiveStandbyWindow)
+            guard !Task.isCancelled, let self, self.liveStandby?.live === live else { return }
+            self.cancelLiveStandby()
+        }
+        liveStandby = LiveStandby(live: live, mode: mode, prepare: prepare, expiry: expiry)
+    }
+
+    /// The standby for this mode, removed from the coordinator; nil otherwise.
+    private func takeLiveStandby(mode: GeminiTranscriptionMode) -> LiveStandby? {
+        guard let standby = liveStandby else { return nil }
+        liveStandby = nil
+        standby.expiry.cancel()
+        guard standby.mode == mode,
+              standby.live.state == .connecting || standby.live.state == .ready else {
+            standby.prepare.cancel()
+            standby.live.cancel()
+            return nil
+        }
+        return standby
+    }
+
+    private func cancelLiveStandby() {
+        guard let standby = liveStandby else { return }
+        liveStandby = nil
+        standby.expiry.cancel()
+        standby.prepare.cancel()
+        standby.live.cancel()
     }
 
     private func setupNotifications() {
@@ -274,6 +330,9 @@ final class RecordingCoordinator: ObservableObject {
         if let diagnostic = backendResolution.diagnostic {
             logWarning(diagnostic)
         }
+        if !isGeminiLiveSession {
+            cancelLiveStandby()
+        }
         if activeTranscriptionBackend == .gemini,
            activeGeminiTranscriptionTransport == .live,
            !isGeminiLiveSession {
@@ -355,11 +414,23 @@ final class RecordingCoordinator: ObservableObject {
 
                 // Freeze the route for this session's tasks; they must never
                 // read coordinator flags that a later session may change.
-                let live = isGeminiLiveSession ? GeminiLiveTranscriber() : nil
-                liveTranscriber = live
                 let mode = activeGeminiTranscriptionMode
+                let standby = isGeminiLiveSession ? takeLiveStandby(mode: mode) : nil
+                let live = isGeminiLiveSession ? (standby?.live ?? GeminiLiveTranscriber()) : nil
+                liveTranscriber = live
                 let startTask = Task {
-                    if let live {
+                    if let live, let standby {
+                        do {
+                            try await standby.prepare.value
+                            try await live.begin(inputFormat: format)
+                            logInfo("Gemini Live: started on the standby session")
+                            return
+                        } catch {
+                            try Task.checkCancellation()
+                            logInfo("Gemini Live: standby unusable (\(error.localizedDescription)); starting fresh")
+                        }
+                        try await live.startStreaming(inputFormat: format, mode: mode)
+                    } else if let live {
                         try await live.startStreaming(inputFormat: format, mode: mode)
                     } else {
                         try await AnthropicTranscriber.shared.startStreaming(inputFormat: format)
@@ -811,6 +882,7 @@ final class RecordingCoordinator: ObservableObject {
             switch outcome {
             case .transcript(let text, let source):
                 logInfo("Gemini \(source) transcript won finalization in \(elapsed)s (\(text.count) chars)")
+                armLiveStandby(mode: activeGeminiTranscriptionMode)
                 let effects = advance(.liveTranscript(sessionID: sessionID, text: text))
                 dispatchResolutionEffects(effects, sessionID: sessionID)
             case .failed(let liveError, let recordedHedgeFailed):

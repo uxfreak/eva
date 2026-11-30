@@ -70,6 +70,11 @@ struct GeminiLiveSmoke {
             }
         }
 
+        // SMOKE_SETUP_IDLE (s) holds the set-up session idle before speaking (standby test).
+        if let idle = environment["SMOKE_SETUP_IDLE"].flatMap(Int.init), idle > 0 {
+            emitGeminiLiveSmokeDiagnostic("Holding the set-up session idle for \(idle) s")
+            try await Task.sleep(for: .seconds(idle))
+        }
         try await webSocket.send(text: encodeGeminiLiveCommand(.activityStart))
         let chunkSize = 3_200
         for offset in stride(from: 0, to: pcm.count, by: chunkSize) {

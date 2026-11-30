@@ -4,9 +4,11 @@
 //
 //  PURPOSE: Establish, configure, and begin one manual-VAD Gemini Live turn.
 //  PURE: No. Creates a WebSocket and sends setup/activity commands.
-//  IN: Hardware audio format and explicit Regular/Smart mode.
-//  OUT: Returns only after setupComplete and activityStart.
+//  IN: Explicit Regular/Smart mode, then the hardware audio format.
+//  OUT: prepare() returns at setupComplete (state .ready, nothing sent but setup);
+//       begin() returns after activityStart (state .streaming).
 //  INVARIANTS: The 6 s setup timer fails the session and cancels the socket, so connect() returns.
+//              A prepared session can wait as standby; the server drops it when idle too long.
 //
 
 @preconcurrency import AVFoundation
@@ -17,6 +19,13 @@ extension GeminiLiveTranscriber {
         inputFormat: AVAudioFormat,
         mode: GeminiTranscriptionMode
     ) async throws {
+        try await prepare(mode: mode)
+        try Task.checkCancellation()
+        try await begin(inputFormat: inputFormat)
+    }
+
+    /// Token, socket and setup; leaves the session open and silent in `.ready`.
+    func prepare(mode: GeminiTranscriptionMode) async throws {
         if state != .idle {
             cancel()
         }
@@ -28,32 +37,27 @@ extension GeminiLiveTranscriber {
         finalOutcome = nil
         setupContinuation = nil
         finalContinuation = nil
-        lastInterimTranscript = ""
-        finalTranscript = ""
-        audioChunkCount = 0
-        audioBytesSent = 0
-        audioEncoder = try GeminiLiveAudioEncoder(inputFormat: inputFormat)
-
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.timeoutIntervalForRequest = 10
-        configuration.timeoutIntervalForResource = 600
-        let session = URLSession(configuration: configuration)
-        let token = try await createGeminiLiveEphemeralToken(
-            credential: credential,
-            session: session
-        )
-        session.finishTasksAndInvalidate()
-        try Task.checkCancellation()
-        let request = try makeGeminiLiveWebSocketRequest(token: token)
-        guard let url = request.url else {
-            throw GeminiLiveTranscriptionError.invalidCommand
-        }
-        let webSocket = GeminiLiveWebSocket(url: url)
-        self.webSocket = webSocket
+        preparedMode = mode
         state = .connecting
+
+        let webSocket: GeminiLiveWebSocket
+        do {
+            let token = try await tokenProvider(credential)
+            try Task.checkCancellation()
+            guard state == .connecting else { throw GeminiLiveTranscriptionError.cancelled }
+            let request = try makeGeminiLiveWebSocketRequest(token: token)
+            guard let url = request.url else {
+                throw GeminiLiveTranscriptionError.invalidCommand
+            }
+            webSocket = GeminiLiveWebSocket(url: url)
+        } catch {
+            let liveError = error as? GeminiLiveTranscriptionError
+                ?? .connectionFailed(error.localizedDescription)
+            failSession(liveError)
+            cleanupTransport(finalState: .failed)
+            throw liveError
+        }
+        self.webSocket = webSocket
 
         setupTimeoutTask = Task { [weak self] in
             do {
@@ -76,9 +80,32 @@ extension GeminiLiveTranscriber {
             try await webSocket.send(text: setup)
             try await awaitSetup()
             try Task.checkCancellation()
+            guard state == .connecting else { throw GeminiLiveTranscriptionError.cancelled }
+            state = .ready
+        } catch {
+            let liveError = error as? GeminiLiveTranscriptionError
+                ?? .connectionFailed(error.localizedDescription)
+            failSession(liveError)
+            cleanupTransport(finalState: .failed)
+            throw liveError
+        }
+    }
 
+    /// Start the turn on a `.ready` session; audio may be fed afterwards.
+    func begin(inputFormat: AVAudioFormat) async throws {
+        guard state == .ready, let webSocket, let mode = preparedMode else {
+            if case .failure(let error) = setupOutcome { throw error }
+            throw GeminiLiveTranscriptionError.cancelled
+        }
+        lastInterimTranscript = ""
+        finalTranscript = ""
+        audioChunkCount = 0
+        audioBytesSent = 0
+        do {
+            audioEncoder = try GeminiLiveAudioEncoder(inputFormat: inputFormat)
             let activityStart = try encodeGeminiLiveCommand(.activityStart)
             try await webSocket.send(text: activityStart)
+            guard state == .ready else { throw GeminiLiveTranscriptionError.cancelled }
             state = .streaming
             logInfo("GeminiLiveTranscriber: streaming started (\(mode.title), manual VAD)")
         } catch {

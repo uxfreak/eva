@@ -39,6 +39,8 @@ enum GeminiLiveServerEvent: Equatable, Sendable {
 enum GeminiLiveSessionState: String, Sendable {
     case idle
     case connecting
+    /// Setup acknowledged; no turn started and no audio sent (standby).
+    case ready
     case streaming
     case finalizing
     case completed

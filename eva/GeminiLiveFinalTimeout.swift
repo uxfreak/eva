@@ -19,3 +19,8 @@ let geminiLiveHedgeDelay = Duration.milliseconds(1_200)
 
 /// Hard ceiling on waiting for Live's final transcript.
 let geminiLiveFinalTimeout = Duration.seconds(8)
+
+/// How long a set-up, silent Live session waits for the next press after a
+/// dictation. 30 Nov 2026: idle set-up sessions survived 20 s and 40 s and were
+/// dropped by the server before 70 s; WebSocket pings did not keep one alive.
+let geminiLiveStandbyWindow = Duration.seconds(30)
