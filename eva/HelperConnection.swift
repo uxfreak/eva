@@ -8,35 +8,65 @@
 import Foundation
 import Cocoa
 
-/// Manages XPC connection to the accessibility helper
+/// Delivers a helper reply exactly once: the first of reply, proxy error or
+/// timeout wins and every later attempt is ignored.
+nonisolated final class HelperReplyOnce<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completion: ((Value) -> Void)?
+
+    init(_ completion: @escaping (Value) -> Void) {
+        self.completion = completion
+    }
+
+    /// Returns true if this call delivered the value.
+    @discardableResult
+    func resolve(_ value: Value) -> Bool {
+        lock.lock()
+        let pending = completion
+        completion = nil
+        lock.unlock()
+        pending?(value)
+        return pending != nil
+    }
+}
+
+/// Manages XPC connection to the accessibility helper.
+/// `connection` is confined to the main thread; XPC handlers hop to main and
+/// only clear the connection they belong to.
 final class HelperConnection {
     static let shared = HelperConnection()
 
+    /// A reply that has not arrived by then resolves with the call's fallback.
+    private static let replyTimeout: TimeInterval = 1.0
+
     private var connection: NSXPCConnection?
-    private let queue = DispatchQueue(label: "ai.kolam.eva.helper-connection")
 
     private init() {}
 
     // MARK: - Connection Management
 
     private func getConnection() -> NSXPCConnection {
-        if let existing = connection, existing.invalidationHandler != nil {
+        MainActor.assertIsolated("HelperConnection is confined to the main thread")
+        if let existing = connection {
             return existing
         }
 
         let newConnection = NSXPCConnection(serviceName: kEvaHelperServiceName)
         newConnection.remoteObjectInterface = NSXPCInterface(with: EvaHelperProtocol.self)
 
-        newConnection.invalidationHandler = { [weak self] in
-            self?.queue.async {
-                self?.connection = nil
+        newConnection.invalidationHandler = { [weak self, weak newConnection] in
+            DispatchQueue.main.async {
+                // An old connection's late invalidation must not drop a newer one.
+                guard let self, let newConnection, self.connection === newConnection else { return }
+                self.connection = nil
             }
         }
 
-        newConnection.interruptionHandler = { [weak self] in
-            self?.queue.async {
-                self?.connection = nil
-            }
+        newConnection.interruptionHandler = {
+            // The helper exited or crashed. The connection stays valid and
+            // launchd relaunches the service on the next message; replies that
+            // were outstanding get the proxy error handler.
+            logError("XPC helper connection interrupted")
         }
 
         newConnection.resume()
@@ -44,11 +74,32 @@ final class HelperConnection {
         return newConnection
     }
 
-    private func getHelper() -> EvaHelperProtocol? {
-        let conn = getConnection()
-        return conn.remoteObjectProxyWithErrorHandler { error in
-            logError("XPC error: \(error.localizedDescription)")
-        } as? EvaHelperProtocol
+    /// Start one helper call whose completion runs exactly once: with the
+    /// helper's reply, or with `fallback` on a proxy error or after the timeout.
+    private func call<Value: Sendable>(
+        _ name: String,
+        fallback: Value,
+        completion: @escaping (Value) -> Void,
+        _ send: (EvaHelperProtocol, HelperReplyOnce<Value>) -> Void
+    ) {
+        let once = HelperReplyOnce(completion)
+        let proxy = getConnection().remoteObjectProxyWithErrorHandler { error in
+            logError("XPC error (\(name)): \(error.localizedDescription)")
+            once.resolve(fallback)
+        }
+        guard let helper = proxy as? EvaHelperProtocol else {
+            logDebug("HelperConnection.\(name): no helper proxy")
+            once.resolve(fallback)
+            return
+        }
+
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.replyTimeout) {
+            if once.resolve(fallback) {
+                logError("XPC helper \(name) timed out after \(Self.replyTimeout)s")
+            }
+        }
+
+        send(helper, once)
     }
 
     // MARK: - Public API
@@ -56,97 +107,81 @@ final class HelperConnection {
     /// Get cursor screen position for a specific app
     func getCursorPosition(forPID pid: pid_t, completion: @escaping (NSPoint?) -> Void) {
         logDebug("HelperConnection.getCursorPosition called for PID: \(pid)")
-        guard let helper = getHelper() else {
-            logDebug("HelperConnection.getCursorPosition: getHelper() returned nil")
-            completion(nil)
-            return
-        }
+        call("getCursorPosition", fallback: nil, completion: completion) { helper, once in
+            helper.getCursorPosition(forPID: pid) { x, y, error in
+                if let error = error {
+                    logDebug("getCursorPosition error: \(error)")
+                    once.resolve(nil)
+                    return
+                }
 
-        helper.getCursorPosition(forPID: pid) { x, y, error in
-            if let error = error {
-                logDebug("getCursorPosition error: \(error)")
-                completion(nil)
-                return
+                if x < 0 || y < 0 {
+                    logDebug("getCursorPosition: invalid coordinates (\(x), \(y))")
+                    once.resolve(nil)
+                    return
+                }
+
+                logDebug("getCursorPosition: returning (\(x), \(y))")
+                once.resolve(NSPoint(x: x, y: y))
             }
-
-            if x < 0 || y < 0 {
-                logDebug("getCursorPosition: invalid coordinates (\(x), \(y))")
-                completion(nil)
-                return
-            }
-
-            logDebug("getCursorPosition: returning (\(x), \(y))")
-            completion(NSPoint(x: x, y: y))
         }
     }
 
     /// Get focused element frame for a specific app
     func getFocusedElementFrame(forPID pid: pid_t, completion: @escaping (NSRect?) -> Void) {
-        guard let helper = getHelper() else {
-            completion(nil)
-            return
-        }
+        call("getFocusedElementFrame", fallback: nil, completion: completion) { helper, once in
+            helper.getFocusedElementFrame(forPID: pid) { x, y, width, height, error in
+                if let error = error {
+                    logDebug("getFocusedElementFrame error: \(error)")
+                    once.resolve(nil)
+                    return
+                }
 
-        helper.getFocusedElementFrame(forPID: pid) { x, y, width, height, error in
-            if let error = error {
-                logDebug("getFocusedElementFrame error: \(error)")
-                completion(nil)
-                return
+                if x < 0 || y < 0 {
+                    once.resolve(nil)
+                    return
+                }
+
+                once.resolve(NSRect(x: x, y: y, width: width, height: height))
             }
-
-            if x < 0 || y < 0 {
-                completion(nil)
-                return
-            }
-
-            completion(NSRect(x: x, y: y, width: width, height: height))
         }
     }
 
     /// Get focused window frame for a specific app
     func getFocusedWindowFrame(forPID pid: pid_t, completion: @escaping (NSRect?) -> Void) {
-        guard let helper = getHelper() else {
-            completion(nil)
-            return
-        }
+        call("getFocusedWindowFrame", fallback: nil, completion: completion) { helper, once in
+            helper.getFocusedWindowFrame(forPID: pid) { x, y, width, height, error in
+                if let error = error {
+                    logDebug("getFocusedWindowFrame error: \(error)")
+                    once.resolve(nil)
+                    return
+                }
 
-        helper.getFocusedWindowFrame(forPID: pid) { x, y, width, height, error in
-            if let error = error {
-                logDebug("getFocusedWindowFrame error: \(error)")
-                completion(nil)
-                return
+                if x < 0 || y < 0 {
+                    once.resolve(nil)
+                    return
+                }
+
+                once.resolve(NSRect(x: x, y: y, width: width, height: height))
             }
-
-            if x < 0 || y < 0 {
-                completion(nil)
-                return
-            }
-
-            completion(NSRect(x: x, y: y, width: width, height: height))
         }
     }
 
     /// Check if accessibility is trusted
     func isAccessibilityTrusted(completion: @escaping (Bool) -> Void) {
-        guard let helper = getHelper() else {
-            completion(false)
-            return
-        }
-
-        helper.isAccessibilityTrusted { trusted in
-            completion(trusted)
+        call("isAccessibilityTrusted", fallback: false, completion: completion) { helper, once in
+            helper.isAccessibilityTrusted { trusted in
+                once.resolve(trusted)
+            }
         }
     }
 
     /// Request accessibility permission
     func requestAccessibilityPermission(completion: @escaping (Bool) -> Void) {
-        guard let helper = getHelper() else {
-            completion(false)
-            return
-        }
-
-        helper.requestAccessibilityPermission { trusted in
-            completion(trusted)
+        call("requestAccessibilityPermission", fallback: false, completion: completion) { helper, once in
+            helper.requestAccessibilityPermission { trusted in
+                once.resolve(trusted)
+            }
         }
     }
 
@@ -210,14 +245,11 @@ final class HelperConnection {
 
     /// Raise a specific window by its bounds
     func raiseWindow(forPID pid: pid_t, bounds: CGRect, completion: @escaping (Bool) -> Void) {
-        guard let helper = getHelper() else {
-            completion(false)
-            return
-        }
-
-        helper.raiseWindow(forPID: pid, x: Double(bounds.origin.x), y: Double(bounds.origin.y),
-                          width: Double(bounds.size.width), height: Double(bounds.size.height)) { success in
-            completion(success)
+        call("raiseWindow", fallback: false, completion: completion) { helper, once in
+            helper.raiseWindow(forPID: pid, x: Double(bounds.origin.x), y: Double(bounds.origin.y),
+                              width: Double(bounds.size.width), height: Double(bounds.size.height)) { success in
+                once.resolve(success)
+            }
         }
     }
 

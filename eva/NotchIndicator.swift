@@ -48,6 +48,10 @@ final class NotchController: ObservableObject {
     /// Session ID to prevent stale hide() calls
     private var currentSessionID: UUID = UUID()
 
+    /// Bumped by every show(); a hide's fade completion orders the panel out
+    /// only if no show() happened after that hide started.
+    private var visibilityGeneration = 0
+
     private init() {
         setupWindow()
     }
@@ -100,9 +104,17 @@ final class NotchController: ObservableObject {
 
         currentSessionID = UUID()
         let sessionID = currentSessionID
+        visibilityGeneration += 1
 
-        // Detect physical notch and get its width
-        detectPhysicalNotch()
+        // One screen decides both the notch style and the position: the
+        // frontmost app's screen, falling back to the main screen.
+        guard let screen = targetScreen() else {
+            logError("Notch: No screen available for positioning")
+            return sessionID
+        }
+
+        // Detect physical notch on that screen and get its width
+        detectPhysicalNotch(on: screen)
 
         // Recreate the view with updated dimensions
         updateNotchView()
@@ -111,8 +123,8 @@ final class NotchController: ObservableObject {
         window.setContentSize(NSSize(width: totalWidth, height: totalHeight))
         hostingView?.frame = NSRect(x: 0, y: 0, width: totalWidth, height: totalHeight)
 
-        // Position at top of screen - use main screen or frontmost app's screen
-        positionAtTop()
+        // Position at top of the same screen
+        position(on: screen)
 
         // Re-apply window level and collection behavior before showing
         // This helps with fullscreen spaces where the window state can become stale
@@ -142,15 +154,14 @@ final class NotchController: ObservableObject {
         return sessionID
     }
 
-    private func detectPhysicalNotch() {
-        guard #available(macOS 12.0, *),
-              let screen = NSScreen.main else {
+    private func detectPhysicalNotch(on screen: NSScreen) {
+        guard #available(macOS 12.0, *) else {
             physicalNotchWidth = nil
             physicalNotchHeight = 0
             return
         }
 
-        // Check if screen has a notch
+        // Check if screen has a notch (external displays never do: pill style)
         guard screen.safeAreaInsets.top > 0,
               let leftArea = screen.auxiliaryTopLeftArea,
               let rightArea = screen.auxiliaryTopRightArea else {
@@ -159,8 +170,9 @@ final class NotchController: ObservableObject {
             return
         }
 
-        // Calculate notch dimensions
-        physicalNotchWidth = rightArea.minX - leftArea.maxX
+        // Calculate notch dimensions from the widths of the unobscured areas,
+        // which does not depend on where this screen sits in global space
+        physicalNotchWidth = screen.frame.width - leftArea.width - rightArea.width
         physicalNotchHeight = screen.safeAreaInsets.top
         logInfo("Notch: Detected physical notch - width: \(physicalNotchWidth ?? 0), height: \(physicalNotchHeight)")
     }
@@ -189,12 +201,18 @@ final class NotchController: ObservableObject {
 
         guard let window = window else { return }
 
-        // Simple fade-out animation
+        // Simple fade-out animation. A show() for a newer session inside the
+        // fade bumps the generation, and this completion must not hide it.
+        let generation = visibilityGeneration
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.15
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             window.animator().alphaValue = 0
-        }, completionHandler: {
+        }, completionHandler: { [weak self] in
+            guard let self, self.visibilityGeneration == generation, !self.isVisible else {
+                logDebug("Notch: Skipping orderOut - shown again during fade")
+                return
+            }
             window.orderOut(nil)
         })
 
@@ -230,22 +248,27 @@ final class NotchController: ObservableObject {
         }
     }
 
-    /// Position the notch indicator at the top of the screen
-    /// Works in both normal and full-screen modes
-    private func positionAtTop() {
-        guard let window = window else { return }
-
-        // Get the screen - prefer the screen with the frontmost app, fall back to main
-        let screen: NSScreen
+    /// The screen the indicator belongs on: the frontmost app's, else the main screen
+    private func targetScreen() -> NSScreen? {
         if let frontApp = NSWorkspace.shared.frontmostApplication,
            let appScreen = getScreenForApp(frontApp) {
-            screen = appScreen
-        } else if let mainScreen = NSScreen.main {
-            screen = mainScreen
-        } else {
+            return appScreen
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    /// Position the notch indicator at the top of the target screen
+    /// Works in both normal and full-screen modes
+    private func positionAtTop() {
+        guard let screen = targetScreen() else {
             logError("Notch: No screen available for positioning")
             return
         }
+        position(on: screen)
+    }
+
+    private func position(on screen: NSScreen) {
+        guard let window = window else { return }
 
         let screenFrame = screen.frame
 
@@ -253,8 +276,8 @@ final class NotchController: ObservableObject {
         let x: CGFloat
         if hasPhysicalNotch, #available(macOS 12.0, *),
            let leftArea = screen.auxiliaryTopLeftArea {
-            // Align with physical notch
-            x = leftArea.maxX
+            // Align with physical notch (left unobscured area ends where it starts)
+            x = screenFrame.minX + leftArea.width
         } else {
             // Center on screen
             x = screenFrame.midX - totalWidth / 2
@@ -267,33 +290,36 @@ final class NotchController: ObservableObject {
         logDebug("Notch: Positioned at (\(x), \(y)) on screen \(screenFrame)")
     }
 
-    /// Get the screen containing the frontmost application
+    /// Get the screen containing the frontmost application's frontmost window
     private func getScreenForApp(_ app: NSRunningApplication) -> NSScreen? {
         // Try to find the screen containing the app's windows
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         guard let windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
-            return NSScreen.main
+            return nil
         }
+
+        // CGWindow bounds are Quartz global coordinates (top-left origin of the
+        // primary screen, y down); NSScreen frames are Cocoa (bottom-left of the
+        // primary screen, y up). The primary screen is screens.first, not .main.
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
 
         for windowInfo in windowList {
             guard let windowPID = windowInfo[kCGWindowOwnerPID as String] as? pid_t,
                   windowPID == app.processIdentifier,
-                  let boundsDict = windowInfo[kCGWindowBounds as String] as? [String: Any],
-                  let x = boundsDict["X"] as? CGFloat,
-                  let y = boundsDict["Y"] as? CGFloat else {
+                  (windowInfo[kCGWindowLayer as String] as? Int ?? 0) == 0,
+                  let boundsDict = windowInfo[kCGWindowBounds as String] as? NSDictionary,
+                  let quartzBounds = CGRect(dictionaryRepresentation: boundsDict) else {
                 continue
             }
 
-            // Find which screen contains this window
-            let windowPoint = NSPoint(x: x + 50, y: y + 50)
-            for screen in NSScreen.screens {
-                if screen.frame.contains(windowPoint) {
-                    return screen
-                }
+            // Find which screen contains this window's centre
+            let cocoaPoint = NSPoint(x: quartzBounds.midX, y: primaryHeight - quartzBounds.midY)
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(cocoaPoint) }) {
+                return screen
             }
         }
 
-        return NSScreen.main
+        return nil
     }
 
     /// Legacy method - kept for compatibility

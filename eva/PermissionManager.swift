@@ -63,6 +63,8 @@ final class PermissionManager: ObservableObject {
     // MARK: - Private
 
     private var cancellables = Set<AnyCancellable>()
+    private var accessibilityPollTimer: Timer?
+    private var microphonePollTimer: Timer?
     private var helperConnection: HelperConnection { .shared }
 
     // MARK: - Initialization
@@ -80,6 +82,18 @@ final class PermissionManager: ObservableObject {
         // Refresh when app becomes active (user may have changed settings)
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    await self?.refresh()
+                }
+            }
+            .store(in: &cancellables)
+
+        // Eva is a menu-bar app and often never becomes active itself; the user
+        // grants Accessibility in System Settings and then switches to another
+        // app. Refresh on any app activation so a late grant arms the Fn tap.
+        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)
+            .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 Task { @MainActor in
                     await self?.refresh()
@@ -108,7 +122,16 @@ final class PermissionManager: ObservableObject {
         microphoneStatus = mapAVStatus(avStatus)
 
         // Check accessibility (async XPC call)
+        let previousAccessibility = accessibilityStatus
         accessibilityStatus = await checkAccessibilityAsync()
+        if accessibilityStatus == .granted {
+            if previousAccessibility != .granted {
+                logInfo("Accessibility permission granted (seen by refresh)")
+            }
+            // Arms the Fn tap only if it is missing; never disturbs a live one.
+            HotKeyManager.shared.refreshRegistrationIfNeeded()
+            stopAccessibilityPolling()
+        }
 
         isCheckingPermissions = false
 
@@ -160,8 +183,9 @@ final class PermissionManager: ObservableObject {
 
     private func startMicrophonePolling() {
         // Poll every 1 second for 60 seconds (user may be in System Settings)
+        microphonePollTimer?.invalidate()
         var attempts = 0
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+        microphonePollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             attempts += 1
 
             Task { @MainActor in
@@ -195,9 +219,11 @@ final class PermissionManager: ObservableObject {
     }
 
     private func startAccessibilityPolling() {
-        // Poll every 1 second for 60 seconds
+        // Poll every 1 second for 60 seconds. Clicking Enable again restarts the
+        // window instead of stacking another timer.
+        stopAccessibilityPolling()
         var attempts = 0
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+        accessibilityPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             attempts += 1
 
             Task { @MainActor in
@@ -205,20 +231,27 @@ final class PermissionManager: ObservableObject {
                     timer.invalidate()
                     return
                 }
+                guard self.accessibilityPollTimer === timer else { return }
 
                 let status = await self.checkAccessibilityAsync()
+                guard self.accessibilityPollTimer === timer else { return }
                 if status == .granted {
                     self.accessibilityStatus = .granted
-                    timer.invalidate()
+                    self.stopAccessibilityPolling()
                     logInfo("Accessibility permission granted")
-                    // Refresh hotkey registration now that we have permission
-                    HotKeyManager.shared.refreshRegistration()
+                    // Arm the Fn tap now that we have permission
+                    HotKeyManager.shared.refreshRegistrationIfNeeded()
                 } else if attempts >= 60 {
-                    timer.invalidate()
+                    self.stopAccessibilityPolling()
                     logInfo("Accessibility polling timed out")
                 }
             }
         }
+    }
+
+    private func stopAccessibilityPolling() {
+        accessibilityPollTimer?.invalidate()
+        accessibilityPollTimer = nil
     }
 
     // MARK: - Settings URLs

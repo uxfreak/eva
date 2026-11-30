@@ -38,9 +38,8 @@ final class HotKeyManager: ObservableObject {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
 
-    // State tracking
-    private var isFnKeyDown = false
-    private var isRecording = false
+    // State tracking (decided by reduceFnPushToTalk)
+    private var fnState = FnPushToTalkState.idle
 
     private init() {
         // Default to push-to-talk ON
@@ -56,6 +55,10 @@ final class HotKeyManager: ObservableObject {
     private func updateRegistration() {
         // Remove existing handlers
         removeEventTap()
+        // onKeyDown appends handlers (KeyboardShortcuts 2.4), so drop the old one
+        // before setupKeyboardShortcuts() adds it again; otherwise turning
+        // push-to-talk off/on makes one press toggle twice.
+        KeyboardShortcuts.removeHandler(for: .toggleRecording)
         KeyboardShortcuts.disable(.toggleRecording)
 
         if usePushToTalk {
@@ -66,7 +69,8 @@ final class HotKeyManager: ObservableObject {
                 logInfo("HotKey: Registered Fn push-to-talk mode")
             } else {
                 logInfo("HotKey: Push-to-talk waiting for accessibility permission")
-                // Will be re-registered when permission is granted (via app activation observer)
+                // Re-armed by PermissionManager when it sees Accessibility granted
+                // (app/workspace activation refresh or the Enable poll).
             }
         } else {
             setupKeyboardShortcuts()
@@ -81,6 +85,14 @@ final class HotKeyManager: ObservableObject {
         updateRegistration()
     }
 
+    /// Arm the Fn tap if push-to-talk is on, the tap is missing and Accessibility
+    /// is now granted. Never tears down a live tap, so it is safe mid-recording.
+    func refreshRegistrationIfNeeded() {
+        guard usePushToTalk, eventTap == nil, AXIsProcessTrusted() else { return }
+        logInfo("HotKey: Accessibility granted - arming Fn push-to-talk")
+        updateRegistration()
+    }
+
     private func removeEventTap() {
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
@@ -90,25 +102,25 @@ final class HotKeyManager: ObservableObject {
             CGEvent.tapEnable(tap: tap, enable: false)
             eventTap = nil
         }
-        isFnKeyDown = false
-        isRecording = false
+        fnState = .idle
     }
 
     // MARK: - CGEventTap for Fn Key Push-to-Talk
 
     private func setupEventTap() {
-        // Event mask: flagsChanged for Fn key
+        // Event mask: flagsChanged for Fn, keyDown to notice Fn used as a modifier
         let eventMask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue)
+            | (1 << CGEventType.keyDown.rawValue)
 
         // Create event tap
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
-            options: .defaultTap,
+            options: .listenOnly,
             eventsOfInterest: eventMask,
             callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
                 guard let refcon = refcon else {
-                    return Unmanaged.passRetained(event)
+                    return Unmanaged.passUnretained(event)
                 }
                 let manager = Unmanaged<HotKeyManager>.fromOpaque(refcon).takeUnretainedValue()
                 return manager.handleCGEvent(type: type, event: event)
@@ -132,47 +144,55 @@ final class HotKeyManager: ObservableObject {
     }
 
     private func handleCGEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        // Handle tap disabled by timeout
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        let fnEvent: FnPushToTalkEvent
+        switch type {
+        case .tapDisabledByTimeout, .tapDisabledByUserInput:
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
-            return Unmanaged.passRetained(event)
+            // Events (possibly the Fn release) may have been dropped while disabled.
+            let liveFlags = CGEventSource.flagsState(.combinedSessionState)
+            fnEvent = .resync(fnPressed: liveFlags.contains(.maskSecondaryFn))
+            logInfo("HotKey: CGEventTap re-enabled after \(type == .tapDisabledByTimeout ? "timeout" : "user input")")
+        case .flagsChanged:
+            let flags = event.flags
+            // Check if ONLY Fn is pressed (no other modifiers)
+            let otherModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
+            fnEvent = .flagsChanged(
+                fnPressed: flags.contains(.maskSecondaryFn),
+                hasOtherModifiers: !flags.intersection(otherModifiers).isEmpty
+            )
+        case .keyDown:
+            fnEvent = .keyDown
+        default:
+            return Unmanaged.passUnretained(event)
         }
 
-        guard type == .flagsChanged else {
-            return Unmanaged.passRetained(event)
-        }
+        let transition = reduceFnPushToTalk(fnState, fnEvent)
+        fnState = transition.state
 
-        let flags = event.flags
-        let fnPressed = flags.contains(.maskSecondaryFn)
-
-        // Check if ONLY Fn is pressed (no other modifiers)
-        let otherModifiers: CGEventFlags = [.maskCommand, .maskAlternate, .maskControl, .maskShift]
-        let hasOtherModifiers = !flags.intersection(otherModifiers).isEmpty
-
-        if fnPressed && !hasOtherModifiers && !isFnKeyDown {
-            // Fn key just pressed - start recording
-            isFnKeyDown = true
-            isRecording = true
-            DispatchQueue.main.async {
-                NotificationCenter.default.post(name: .evaStartRecordingHotkey, object: nil)
-            }
+        switch transition.action {
+        case .none:
+            break
+        case .start:
+            post(.evaStartRecordingHotkey)
             logDebug("HotKey: Fn pressed - start recording")
-        } else if !fnPressed && isFnKeyDown {
-            // Fn key released - stop recording
-            isFnKeyDown = false
-            if isRecording {
-                isRecording = false
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: .evaStopRecordingHotkey, object: nil)
-                }
-                logDebug("HotKey: Fn released - stop recording")
-            }
+        case .stop:
+            post(.evaStopRecordingHotkey)
+            logDebug("HotKey: Fn released - stop recording")
+        case .cancel:
+            post(.evaCancelRecording)
+            logDebug("HotKey: Fn used with another key - cancel recording")
         }
 
-        // Pass through event (don't consume Fn key presses)
-        return Unmanaged.passRetained(event)
+        // Listen-only tap: the event always continues to its destination.
+        return Unmanaged.passUnretained(event)
+    }
+
+    private func post(_ name: Notification.Name) {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
     }
 
     // MARK: - Custom Shortcut Mode
@@ -182,6 +202,7 @@ final class HotKeyManager: ObservableObject {
             KeyboardShortcuts.reset(.toggleRecording)
         }
 
+        // updateRegistration() removed any earlier handler, so this is the only one.
         KeyboardShortcuts.onKeyDown(for: .toggleRecording) {
             NotificationCenter.default.post(name: .evaToggleRecordingHotkey, object: nil)
         }

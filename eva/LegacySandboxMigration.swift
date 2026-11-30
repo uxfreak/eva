@@ -15,6 +15,11 @@ struct LegacySandboxMigrationReport {
 enum LegacySandboxMigration {
     private static let bundleIdentifier = "ai.kolam.eva"
     private static let migrationMarkerName = ".sandbox-migration-v1-complete"
+    /// Written after the first preference copy. The structural marker above can
+    /// stay missing for many launches (container move failed or a backup already
+    /// exists); without this one every launch re-copied stale sandbox prefs over
+    /// the user's current settings.
+    private static let preferencesMarkerName = ".sandbox-preferences-v1-copied"
 
     static func runIfNeeded(fileManager: FileManager = .default) -> LegacySandboxMigrationReport {
         let home = fileManager.homeDirectoryForCurrentUser
@@ -51,17 +56,23 @@ enum LegacySandboxMigration {
 
         let preferencesURL = legacyContainer
             .appendingPathComponent("Data/Library/Preferences/\(bundleIdentifier).plist")
-        if fileManager.fileExists(atPath: preferencesURL.path) {
+        let preferencesMarker = applicationSupport.appendingPathComponent(preferencesMarkerName)
+        if fileManager.fileExists(atPath: preferencesURL.path),
+           !fileManager.fileExists(atPath: preferencesMarker.path) {
             do {
                 let data = try Data(contentsOf: preferencesURL)
                 let value = try PropertyListSerialization.propertyList(from: data, format: nil)
                 guard let preferences = value as? [String: Any] else {
                     throw CocoaError(.propertyListReadCorrupt)
                 }
-                for (key, preference) in preferences {
-                    UserDefaults.standard.set(preference, forKey: key)
+                // Only fill keys the user has not set outside the sandbox.
+                let defaults = UserDefaults.standard
+                let current = defaults.persistentDomain(forName: Bundle.main.bundleIdentifier ?? bundleIdentifier) ?? [:]
+                for (key, preference) in preferences where current[key] == nil {
+                    defaults.set(preference, forKey: key)
                     preferencesCopied += 1
                 }
+                try Data("copied=\(Date().timeIntervalSince1970)\n".utf8).write(to: preferencesMarker, options: .atomic)
             } catch {
                 warnings.append("Could not migrate preferences: \(error.localizedDescription)")
             }
