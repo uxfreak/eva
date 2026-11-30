@@ -1310,6 +1310,13 @@ final class RecordingCoordinator: ObservableObject {
             NotificationCenter.default.post(name: .evaClosePopover, object: nil)
             try? await Task.sleep(for: .milliseconds(160))
         }
+        // A shortcut fires while its modifiers are still down; Cmd+V would arrive as Ctrl+Opt+Cmd+V.
+        for _ in 0..<40 {
+            let held = CGEventSource.flagsState(.combinedSessionState)
+                .intersection([.maskControl, .maskAlternate, .maskShift, .maskCommand])
+            if held.isEmpty { break }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
         captureFocusContextQuick()
         let pasteboard = NSPasteboard.general
         let original: EvaPasteboardSnapshot
