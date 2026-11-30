@@ -13,6 +13,7 @@ enum TranscriptionBackend: String, CaseIterable, Identifiable, Sendable {
     case local
     case anthropic
     case gemini
+    case codex
 
     static let storageKey = "transcriptionBackend"
     static let legacyAnthropicEnabledKey = "useAnthropicSTT"
@@ -24,6 +25,7 @@ enum TranscriptionBackend: String, CaseIterable, Identifiable, Sendable {
         case .local: return "Local"
         case .anthropic: return "Anthropic"
         case .gemini: return "Gemini"
+        case .codex: return "Codex"
         }
     }
 }

@@ -70,6 +70,8 @@ enum LEDState: Equatable {
     case ready
     case attention
     case dim
+    /// Cream light on the primary key.
+    case light
 
     var color: Color {
         switch self {
@@ -78,6 +80,7 @@ enum LEDState: Equatable {
         case .writing, .attention: Instrument.amber
         case .ready: Instrument.green
         case .dim: Instrument.ledDim
+        case .light: Color(hex: 0xFFF4D6)
         }
     }
 

@@ -2,616 +2,264 @@
 //  ContentView.swift
 //  eva
 //
-//  Settings Panel - Standalone Local Version
+//  PURPOSE: The menu-bar panel (spec §5.1): status, recent, two quick choices. Everything else
+//           lives in Settings. Design: Eva-Identity.facet › Instrument › "Panel v2".
 //
 
-import SwiftUI
 import AppKit
+import Combine
 import KeyboardShortcuts
-import AVFoundation
-import ServiceManagement
+import SwiftUI
 
 struct ContentView: View {
     @ObservedObject private var permissions = PermissionManager.shared
     @ObservedObject private var hotKeyManager = HotKeyManager.shared
-    @ObservedObject private var siriRemote = SiriRemoteInputManager.shared
-    @ObservedObject private var audioInput = AudioInputDeviceManager.shared
-    @EvaState private var showQuitConfirmation = false
-    @EvaState private var launchAtStartup = false
-    @EvaState private var soundsEnabled = true
-    @EvaState private var useFloatingOrb = false
-    @EvaState private var useStreamingTranscription = false
-    @EvaState private var transcriptionBackend: TranscriptionBackend = .local
-    @EvaState private var geminiTranscriptionMode: GeminiTranscriptionMode = .regular
-    @EvaState private var geminiTranscriptionTransport: GeminiTranscriptionTransport = .live
-    @ObservedObject private var anthropic = AnthropicTranscriber.shared
+    @ObservedObject private var history = HistoryStore.shared
     @ObservedObject private var gemini = GeminiTranscriber.shared
+    @ObservedObject private var anthropic = AnthropicTranscriber.shared
+    @EvaState private var choice: TranscriptionChoice = .geminiFast
+    @EvaState private var mode: GeminiTranscriptionMode = .regular
+    @EvaState private var language: TranscriptionLanguage = .auto
+    @EvaState private var confirmingQuit = false
+    @EvaState private var now = Date()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header
-            headerView
-                .padding(.bottom, 28)
-
-            // Main Content
-            mainContentView
-
-            // Footer with top spacing
-            footerView
-                .padding(.top, 24)
+        VStack(alignment: .leading, spacing: 14) {
+            header
+            statusReadout
+            if let problem { attentionCard(problem) }
+            recent
+            rule
+            quickChoice("text", options: [(GeminiTranscriptionMode.regular, "as said"), (.smart, "tidied")],
+                        selection: Binding(get: { mode }, set: { mode = $0; saveGeminiTranscriptionMode($0) }), width: 78)
+            quickChoice("language", options: TranscriptionLanguage.quick.map { ($0, $0.name) },
+                        selection: Binding(get: { language }, set: { language = $0; $0.save() }), width: 74)
+            rule
+            footer
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 28)
-        .padding(.bottom, 24)
-        .frame(width: 280)
-        .fixedSize(horizontal: false, vertical: true)
-        .modifier(GlassBackgroundModifier())
-        .alert("Quit eva?", isPresented: $showQuitConfirmation) {
-            Button("Cancel", role: .cancel) { }
-            Button("Quit", role: .destructive) {
-                NSApplication.shared.terminate(nil)
-            }
-        } message: {
-            Text("Are you sure you want to quit eva?")
-        }
-        .onAppear {
-            checkSettings()
-        }
-        .task {
-            await permissions.refresh()
+        .padding(16)
+        .frame(width: 344)
+        .faceplate(radius: 0)
+        .onAppear(perform: load)
+        .task { await permissions.refresh() }
+        .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { now = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            choice = TranscriptionChoice.load()
         }
     }
 
-    private func checkSettings() {
-        checkLaunchAtStartup()
-        soundsEnabled = FeedbackManager.shared.soundsEnabled
-        useFloatingOrb = UserDefaults.standard.bool(forKey: "useFloatingOrb")
-        useStreamingTranscription = UserDefaults.standard.bool(forKey: "useStreamingTranscription")
-        transcriptionBackend = loadTranscriptionBackend()
-        geminiTranscriptionMode = loadGeminiTranscriptionMode()
-        geminiTranscriptionTransport = loadGeminiTranscriptionTransport()
-        audioInput.refresh()
+    private func load() {
+        choice = TranscriptionChoice.load()
+        mode = loadGeminiTranscriptionMode()
+        language = TranscriptionLanguage.load()
+        confirmingQuit = false
     }
 
-    // MARK: - Header
+    // MARK: - Parts
 
-    private var headerView: some View {
-        HStack(spacing: 14) {
-            EvaLogoShape()
-                .fill(EvaColors.logoGradient)
-                .frame(width: 32, height: 32)
-                .frame(width: 48, height: 48)
-                .background(
-                    Circle()
-                        .fill(EvaColors.midnightViolet)
-                )
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text("eva")
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
-                    .foregroundStyle(.primary)
-
-                Text("voice → text")
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
+    private var header: some View {
+        HStack(spacing: 2) {
+            EvaWordmark(size: 18)
             Spacer()
+            EvaGrille().frame(width: 120, height: 18)
         }
     }
 
-    // MARK: - Main Content
+    private var rule: some View {
+        Rectangle().fill(Instrument.rule).frame(height: 1)
+    }
 
-    private var mainContentView: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Permissions (only show if something is missing)
-            if permissions.needsPermissions {
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionLabel("PERMISSIONS")
-                    permissionsView
-                }
-            }
+    private var hint: String {
+        hotKeyManager.usePushToTalk ? "hold fn to talk" : "press \(hotKeyManager.hotkeyDisplayString.lowercased()) to talk"
+    }
 
-            // Model Status
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("MODEL")
-                modelStatusView
+    private var statusReadout: some View {
+        EvaReadout {
+            HStack(spacing: 8) {
+                EvaLED(state: problem == nil ? .ready : .attention)
+                ReadoutText(problem?.readout ?? "ready")
+                Spacer(minLength: 8)
+                ReadoutText(choice.readoutName, muted: true, size: 11)
             }
-
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("INPUT")
-                audioInputView
-            }
-
-            // Hotkey
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("HOTKEY")
-                hotkeyField
-            }
-
-            // Settings
-            VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("SETTINGS")
-                settingsView
-            }
+            ReadoutText(problem?.hint ?? hint)
         }
     }
 
-    // MARK: - Settings View
+    // MARK: - Attention
 
-    private var settingsView: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Launch at startup")
-                    .font(.system(size: 12, weight: .medium))
-                Spacer()
-                Toggle("", isOn: $launchAtStartup)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .onChange(of: launchAtStartup) { _, newValue in
-                        setLaunchAtStartup(newValue)
-                    }
-            }
-            .padding(.vertical, 8)
+    private enum Problem {
+        case microphone, accessibility, geminiKey, claudeSignIn, codexSignIn
 
-            Divider()
-                .opacity(0.3)
-
-            HStack {
-                Text("Sound feedback")
-                    .font(.system(size: 12, weight: .medium))
-                Spacer()
-                Toggle("", isOn: $soundsEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .onChange(of: soundsEnabled) { _, newValue in
-                        FeedbackManager.shared.soundsEnabled = newValue
-                    }
-            }
-            .padding(.vertical, 8)
-
-            Divider()
-                .opacity(0.3)
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Follow cursor")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("Experimental")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle("", isOn: $useFloatingOrb)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .onChange(of: useFloatingOrb) { _, newValue in
-                        UserDefaults.standard.set(newValue, forKey: "useFloatingOrb")
-                    }
-            }
-            .padding(.vertical, 8)
-
-            Divider()
-                .opacity(0.3)
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Transcription")
-                        .font(.system(size: 12, weight: .medium))
-                    Text(transcriptionBackend == .local
-                         ? "On-device SpeechAnalyzer"
-                         : "Cloud transcription")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Picker("", selection: $transcriptionBackend) {
-                    ForEach(TranscriptionBackend.allCases) { backend in
-                        Text(backend.title).tag(backend)
-                    }
-                }
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .frame(width: 100)
-                    .onChange(of: transcriptionBackend) { _, newValue in
-                        saveTranscriptionBackend(newValue)
-                        if newValue == .anthropic {
-                            anthropic.refreshCredential(allowInteraction: true)
-                        } else if newValue == .gemini {
-                            gemini.refreshCredential()
-                        }
-                    }
-            }
-            .padding(.vertical, 8)
-
-            if transcriptionBackend == .gemini {
-                Divider()
-                    .opacity(0.3)
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Gemini delivery")
-                            .font(.system(size: 12, weight: .medium))
-                        Text(geminiTranscriptionTransport.detail)
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Picker("", selection: $geminiTranscriptionTransport) {
-                        ForEach(GeminiTranscriptionTransport.allCases) { transport in
-                            Text(transport.title).tag(transport)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .frame(width: 100)
-                    .onChange(of: geminiTranscriptionTransport) { _, newValue in
-                        saveGeminiTranscriptionTransport(newValue)
-                    }
-                }
-                .padding(.vertical, 8)
-
-                Divider()
-                    .opacity(0.3)
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Gemini mode")
-                            .font(.system(size: 12, weight: .medium))
-                        Text(geminiTranscriptionMode == .regular
-                             ? "Preserves what you said"
-                             : "Cleans up and formats speech")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Picker("", selection: $geminiTranscriptionMode) {
-                        ForEach(GeminiTranscriptionMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .frame(width: 100)
-                    .onChange(of: geminiTranscriptionMode) { _, newValue in
-                        saveGeminiTranscriptionMode(newValue)
-                    }
-                }
-                .padding(.vertical, 8)
-            }
-
-            if transcriptionBackend == .anthropic && !anthropic.hasToken {
-                Button("Authorize Claude Code credential") {
-                    anthropic.refreshCredential(allowInteraction: true)
-                }
-                .font(.system(size: 10, weight: .semibold))
-                .buttonStyle(.link)
-                .padding(.bottom, 8)
-            }
-
-            if transcriptionBackend == .gemini && !gemini.hasCredential {
-                Button("Refresh Gemini API key") {
-                    gemini.refreshCredential()
-                }
-                .font(.system(size: 10, weight: .semibold))
-                .buttonStyle(.link)
-                .padding(.bottom, 8)
+        var readout: String {
+            switch self {
+            case .microphone: "can\u{2019}t hear you yet"
+            case .accessibility: "can\u{2019}t type yet"
+            case .geminiKey, .claudeSignIn, .codexSignIn: "using on device"
             }
         }
-        .padding(.horizontal, 12)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 1)
-        )
-    }
 
-    private func setLaunchAtStartup(_ enabled: Bool) {
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-                logInfo("Registered for launch at startup")
-            } else {
-                try SMAppService.mainApp.unregister()
-                logInfo("Unregistered from launch at startup")
+        var hint: String {
+            switch self {
+            case .microphone: "allow the microphone"
+            case .accessibility: "turn on accessibility"
+            case .geminiKey: "no gemini key found"
+            case .claudeSignIn: "claude sign-in needed"
+            case .codexSignIn: "codex sign-in needed"
             }
-        } catch {
-            logError("Failed to set launch at startup: \(error)")
         }
-    }
 
-    private func checkLaunchAtStartup() {
-        launchAtStartup = SMAppService.mainApp.status == .enabled
-    }
-
-    // MARK: - Permissions View
-
-    private var permissionsView: some View {
-        VStack(spacing: 6) {
-            permissionRow(
-                title: "Microphone",
-                icon: "mic.fill",
-                status: permissions.microphoneStatus,
-                action: {
-                    Task {
-                        await permissions.requestMicrophone()
-                    }
-                }
-            )
-
-            permissionRow(
-                title: "Accessibility",
-                icon: "accessibility",
-                status: permissions.accessibilityStatus,
-                action: permissions.requestAccessibility
-            )
-        }
-        .padding(10)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 1)
-        )
-    }
-
-    private func permissionRow(title: String, icon: String, status: PermissionStatus, action: @escaping () -> Void) -> some View {
-        let isGranted = status == .granted
-
-        return HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isGranted ? EvaColors.granted : EvaColors.pending)
-                .frame(width: 20)
-
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-
-            Spacer()
-
-            if permissions.isCheckingPermissions && status == .unknown {
-                ProgressView()
-                    .scaleEffect(0.6)
-                    .frame(width: 14, height: 14)
-            } else if isGranted {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(EvaColors.granted)
-            } else {
-                Button("Enable") {
-                    action()
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(EvaColors.midnightViolet)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(EvaColors.accentGradient, in: RoundedRectangle(cornerRadius: 5))
-                .buttonStyle(.plain)
+        var sentence: String {
+            switch self {
+            case .microphone: "Eva needs the microphone to hear you."
+            case .accessibility: "Eva hears you but can\u{2019}t type into apps."
+            case .geminiKey: "Gemini has no API key, so Eva transcribes on this Mac."
+            case .claudeSignIn: "Claude isn\u{2019}t signed in, so Eva transcribes on this Mac."
+            case .codexSignIn: "Codex isn\u{2019}t signed in, so Eva transcribes on this Mac."
             }
         }
     }
 
-    // MARK: - Section Label
-
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold, design: .rounded))
-            .foregroundStyle(.secondary)
-            .tracking(1.2)
-    }
-
-    // MARK: - Model Status View
-
-    private var selectedProviderIsReady: Bool {
-        switch transcriptionBackend {
-        case .local: return true
-        case .anthropic: return anthropic.hasToken
-        case .gemini: return gemini.hasCredential
+    private var problem: Problem? {
+        if permissions.microphoneStatus == .denied || permissions.microphoneStatus == .notDetermined { return .microphone }
+        if permissions.accessibilityStatus == .denied || permissions.accessibilityStatus == .notDetermined { return .accessibility }
+        switch choice {
+        case .geminiFast, .geminiRecorded: return gemini.hasCredential ? nil : .geminiKey
+        case .claude: return anthropic.hasToken ? nil : .claudeSignIn
+        case .codex: return CodexCredential.load() == nil ? .codexSignIn : nil
+        case .onDevice: return nil
         }
     }
 
-    private var selectedProviderStatus: String {
-        switch transcriptionBackend {
-        case .local: return "Ready"
-        case .anthropic: return anthropic.statusText
-        case .gemini: return gemini.statusText
+    private func fix(_ problem: Problem) {
+        switch problem {
+        case .microphone: Task { await permissions.requestMicrophone() }
+        case .accessibility: permissions.requestAccessibility()
+        case .geminiKey: gemini.refreshCredential()
+        case .claudeSignIn: anthropic.refreshCredential(allowInteraction: true)
+        case .codexSignIn: SettingsWindowController.shared.show()
         }
     }
 
-    private var selectedProviderDetail: String {
-        switch transcriptionBackend {
-        case .local:
-            return "SpeechAnalyzer (local)"
-        case .anthropic:
-            return "Anthropic Cloud (Nova 3)"
-        case .gemini:
-            return "Gemini 3.5 • \(geminiTranscriptionTransport.title) • \(geminiTranscriptionMode.title)"
-        }
-    }
-
-    private var modelStatusView: some View {
+    private func attentionCard(_ problem: Problem) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: transcriptionBackend == .local ? "checkmark.circle.fill" : "cloud.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(selectedProviderIsReady ? EvaColors.granted : .orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(selectedProviderStatus)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                Text(selectedProviderDetail)
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
+            Text(problem.sentence)
+                .font(Instrument.sans(12))
+                .foregroundStyle(Instrument.attentionText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            EvaKey(label: "fix", kind: .primary, led: .light, width: 58) { fix(problem) }
         }
-        .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 1)
+        .padding(.horizontal, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Instrument.attention)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Instrument.attentionLine))
         )
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
-    // MARK: - Hotkey Field
+    // MARK: - Recent
 
-    private var audioInputView: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Picker("Microphone", selection: $audioInput.selectedDeviceUID) {
-                Text("System Default").tag(AudioInputDeviceManager.systemDefaultID)
-                ForEach(audioInput.devices) { device in
-                    Text(device.name).tag(device.id)
-                }
-            }
-            .pickerStyle(.menu)
-            .controlSize(.small)
-
-            Text("Used by Eva only; the Mac default is unchanged.")
-                .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 1)
-        )
-    }
-
-    // MARK: - Hotkey Field
-
-    private var hotkeyField: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Siri Remote")
-                        .font(.system(size: 12, weight: .medium))
-                    Text(siriRemote.statusText)
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(siriRemote.isConnected ? EvaColors.granted : .secondary)
-                    if siriRemote.isConnected {
-                        Text("Hold Siri to dictate · Back cancels")
-                            .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.tertiary)
+    private var recent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            GroupHeading(title: "recent", note: "\(pasteLastShortcut) pastes last")
+            let rows = Array(history.entries.prefix(3))
+            if rows.isEmpty {
+                Text("Nothing yet. Hold fn and say something.")
+                    .font(Instrument.sans(12))
+                    .foregroundStyle(Instrument.faint)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, entry in
+                        if index > 0 { Rectangle().fill(Instrument.ruleSoft).frame(height: 1) }
+                        recentRow(entry)
                     }
                 }
-                Spacer()
-                if siriRemote.statusText == "Allow Input Monitoring" {
-                    Button("Allow") {
-                        siriRemote.openInputMonitoringSettings()
-                    }
-                    .font(.system(size: 10, weight: .semibold))
-                    .buttonStyle(.link)
-                }
-                Toggle("", isOn: $siriRemote.isEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
             }
-            .padding(.vertical, 8)
-
-            Divider()
-                .opacity(0.3)
-
-            // Push-to-talk toggle
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Push to talk")
-                        .font(.system(size: 12, weight: .medium))
-                    Text("Hold Fn key to record")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                EvaKey(label: "paste last", width: 100) { RecordingCoordinator.shared.pasteLast(fromPanel: true) }
+                    .disabled(history.lastSuccessful == nil)
+                EvaKey(label: "retry", led: history.newestFailed == nil ? .off : .listening, width: 66) {
+                    RecordingCoordinator.shared.retry(fromPanel: true)
                 }
+                .disabled(history.newestFailed == nil)
                 Spacer()
-                Toggle("", isOn: $hotKeyManager.usePushToTalk)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-            }
-            .padding(.vertical, 8)
-
-            // Show custom shortcut when push-to-talk is OFF
-            if !hotKeyManager.usePushToTalk {
-                Divider()
-                    .opacity(0.3)
-
-                HStack {
-                    Text("Shortcut")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    KeyboardShortcuts.Recorder(for: .toggleRecording)
-                        .controlSize(.small)
-                        .focusable(false)
-                }
-                .padding(.vertical, 8)
+                EvaKey(label: "history", width: 82) { HistoryWindowController.shared.show() }
             }
         }
-        .padding(.horizontal, 12)
-        .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.primary.opacity(0.06), lineWidth: 1)
-        )
     }
 
-    // MARK: - Footer
+    private var pasteLastShortcut: String {
+        KeyboardShortcuts.getShortcut(for: .pasteLast).map { "\($0)".lowercased() } ?? "ctrl opt v"
+    }
 
-    private var footerView: some View {
-        HStack(spacing: 6) {
-            Text(siriRemote.isEnabled && siriRemote.isConnected
-                 ? "Hold Siri or \(hotKeyManager.hotkeyDisplayString)"
-                 : hotKeyManager.hotkeyDisplayString)
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.primary.opacity(0.6))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(EvaColors.accentGradient.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+    @ViewBuilder
+    private func recentRow(_ entry: HistoryEntry) -> some View {
+        let failed = entry.status == .failed
+        Button {
+            if failed { RecordingCoordinator.shared.retry(entry.id, fromPanel: true) }
+        } label: {
+            HStack(spacing: 8) {
+                Group {
+                    if failed { EvaLED(state: .writing, size: 5) } else { EvaLegend(age(of: entry), color: Instrument.faint) }
+                }
+                .frame(width: 22, alignment: .leading)
+                Text(failed ? "Didn\u{2019}t go through \u{00B7} tap retry" : entry.text)
+                    .font(Instrument.sans(12))
+                    .foregroundStyle(failed ? Instrument.failedText : Instrument.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                EvaLegend(entry.appName ?? "", color: Instrument.faint)
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(failed ? (entry.failureReason ?? "") : entry.text)
+    }
 
-            Text("to record")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.tertiary)
+    private func age(of entry: HistoryEntry) -> String {
+        let seconds = max(0, now.timeIntervalSince(entry.date))
+        if seconds < 60 { return "now" }
+        if seconds < 3600 { return "\(Int(seconds / 60))m" }
+        if seconds < 86400 { return "\(Int(seconds / 3600))h" }
+        return "\(Int(seconds / 86400))d"
+    }
 
+    // MARK: - Quick choices and footer
+
+    private func quickChoice<V: Hashable>(_ title: String, options: [(V, String)], selection: Binding<V>, width: CGFloat) -> some View {
+        HStack {
+            EvaLegend(title)
             Spacer()
-
-            Button {
-                showQuitConfirmation = true
-            } label: {
-                Image(systemName: "power")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .background(.primary.opacity(0.05), in: Circle())
-            }
-            .buttonStyle(.plain)
+            EvaKeyGroup(options: options, selection: selection, keyWidth: width, height: 34)
         }
     }
-}
 
-// MARK: - Glass Background Modifier
-
-struct GlassBackgroundModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 26.0, *) {
-            content
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
+    @ViewBuilder
+    private var footer: some View {
+        if confirmingQuit {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Quit eva?").font(Instrument.sans(13, .semibold)).foregroundStyle(Instrument.ink)
+                    Text("fn stops typing for you.").font(Instrument.sans(11)).foregroundStyle(Instrument.mute)
+                }
+                Spacer()
+                EvaKey(label: "cancel", width: 70) { withAnimation(.easeOut(duration: 0.15)) { confirmingQuit = false } }
+                EvaKey(label: "quit", kind: .primary, led: .light, width: 60) { NSApplication.shared.terminate(nil) }
+            }
+            .transition(.opacity)
         } else {
-            content
-                .background {
-                    RoundedRectangle(cornerRadius: 16)
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16)
-                                .strokeBorder(.white.opacity(0.2), lineWidth: 0.5)
-                        )
-                }
+            HStack(spacing: 10) {
+                EvaKey(label: "settings", width: 92) { SettingsWindowController.shared.show() }
+                Spacer()
+                EvaLegend("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")", color: Instrument.faint)
+                EvaKey(label: "quit", width: 56) { withAnimation(.easeOut(duration: 0.15)) { confirmingQuit = true } }
+            }
+            .transition(.opacity)
         }
     }
 }

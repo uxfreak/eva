@@ -23,6 +23,8 @@ final class RecordingCoordinator: ObservableObject {
 
     private let recorder = AudioRecorder()
     private let orb = FloatingOrbController.shared
+    private let readout = DictationReadout.shared
+    private let history = HistoryStore.shared
     private let notch = NotchController.shared
     private let feedback = FeedbackManager.shared
     private var cancellables = Set<AnyCancellable>()
@@ -206,6 +208,7 @@ final class RecordingCoordinator: ObservableObject {
             .sink { [weak self] level in
                 guard let self = self else { return }
                 self.audioLevel = level
+                self.readout.level = level
                 if self.useFloatingOrb {
                     self.orb.setAudioLevel(level)
                 } else {
@@ -234,6 +237,13 @@ final class RecordingCoordinator: ObservableObject {
     }
 
     private func setIndicatorState(_ state: FloatingOrbController.OrbState) {
+        switch state {
+        case .listening: readout.set(.listening)
+        case .transcribing: readout.set(.writing)
+        case .success: readout.set(.pasted(seconds: readout.secondsSinceRelease))
+        case .error: readout.set(.failed)
+        case .idle: break
+        }
         if useFloatingOrb {
             orb.setState(state)
         } else {
@@ -317,7 +327,8 @@ final class RecordingCoordinator: ObservableObject {
         let backendResolution = resolveTranscriptionBackend(
             requested: requestedBackend,
             hasAnthropicCredential: AnthropicTranscriber.shared.hasToken,
-            hasGeminiCredential: GeminiTranscriber.shared.hasCredential
+            hasGeminiCredential: GeminiTranscriber.shared.hasCredential,
+            hasCodexCredential: requestedBackend == .codex && CodexCredential.load() != nil
         )
         activeTranscriptionBackend = backendResolution.selected
         activeGeminiTranscriptionMode = loadGeminiTranscriptionMode()
@@ -779,6 +790,18 @@ final class RecordingCoordinator: ObservableObject {
                     logWarning("Gemini transcription failed; using local SpeechAnalyzer: \(error.localizedDescription)")
                     text = try await LocalTranscriber.shared.transcribe(audioURL: fileURL)
                 }
+            case .codex:
+                do {
+                    logInfo("Using Codex dictation (recorded)")
+                    text = try await transcribeWithCodex(
+                        audioURL: fileURL,
+                        language: TranscriptionLanguage.load().code
+                    )
+                } catch {
+                    try Task.checkCancellation()
+                    logWarning("Codex transcription failed; using local SpeechAnalyzer: \(error.localizedDescription)")
+                    text = try await LocalTranscriber.shared.transcribe(audioURL: fileURL)
+                }
             case .local, .anthropic:
                 // Anthropic reaches this path only as its documented local fallback.
                 logInfo("Using local inference (SpeechAnalyzer)")
@@ -1109,16 +1132,26 @@ final class RecordingCoordinator: ObservableObject {
 
         logDebug("Attempting identity-gated paste to PID \(lastFrontmostPID)")
         let pasted = await pasteText(text)
-        if pasted {
+        let hasTarget = pasted && focusedTextTargetExists()
+        if hasTarget {
             // Cmd+V is on its way: the target app may read the pasteboard at
             // any point in the next few hundred milliseconds, whatever happens
             // to this session. Restore only after that window.
             scheduleClipboardRestore(originalClipboard, ifChangeCountIs: evaClipboardChangeCount)
-        } else {
+        } else if !pasted {
             restoreClipboard(originalClipboard, ifChangeCountIs: evaClipboardChangeCount)
         }
+        // With no text field to receive it, the transcript stays on the clipboard.
         guard pasted, isCurrentSession(sessionID), !Task.isCancelled else { return }
-        logInfo("Paste completed")
+        history.addDelivered(text: text, appName: targetAppName, durationMs: recordedMilliseconds,
+                             route: routeName, mode: activeGeminiTranscriptionMode.title.lowercased(),
+                             language: TranscriptionLanguage.load().name, copiedOnly: !hasTarget)
+        if hasTarget {
+            logInfo("Paste completed")
+        } else {
+            logInfo("No text field focused; transcript left on the clipboard")
+            readout.set(.copied)
+        }
         feedback.feedbackSuccess()
 
         do {
@@ -1231,6 +1264,119 @@ final class RecordingCoordinator: ObservableObject {
         return (0, .zero)
     }
 
+    // MARK: - History helpers, paste last, retry
+
+    private var routeName: String {
+        switch activeTranscriptionBackend {
+        case .gemini: activeGeminiTranscriptionTransport == .live ? "gemini fast" : "gemini"
+        case .local: "on device"
+        case .anthropic: "claude"
+        case .codex: "codex"
+        }
+    }
+
+    private var targetAppName: String? {
+        lastFrontmostPID == 0 ? nil : NSRunningApplication(processIdentifier: lastFrontmostPID)?.localizedName
+    }
+
+    private var recordedMilliseconds: Int {
+        guard let start = readout.startedAt else { return 0 }
+        return max(0, Int(((readout.releasedAt ?? Date()).timeIntervalSince(start)) * 1000))
+    }
+
+    /// False only when macOS reports no focused element, or one that cannot take text.
+    private func focusedTextTargetExists() -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let element = focused, CFGetTypeID(element) == AXUIElementGetTypeID() else { return false }
+        var role: CFTypeRef?
+        AXUIElementCopyAttributeValue(element as! AXUIElement, kAXRoleAttribute as CFString, &role)
+        let nonText: Set<String> = ["AXList", "AXOutline", "AXTable", "AXBrowser", "AXImage", "AXButton", "AXWindow", "AXMenuBar"]
+        return !nonText.contains((role as? String) ?? "")
+    }
+
+    /// Paste text outside a dictation (paste last, retry). Returns true when it only reached the clipboard.
+    private func pasteOutsideSession(_ text: String, fromPanel: Bool) async -> Bool {
+        if fromPanel {
+            NotificationCenter.default.post(name: .evaClosePopover, object: nil)
+            try? await Task.sleep(for: .milliseconds(160))
+        }
+        captureFocusContextQuick()
+        let pasteboard = NSPasteboard.general
+        let original: EvaPasteboardSnapshot
+        if let pending = pendingClipboardRestore {
+            pending.task.cancel()
+            pendingClipboardRestore = nil
+            original = pending.changeCount == pasteboard.changeCount ? pending.snapshot : EvaPasteboardSnapshot.capture(from: pasteboard)
+        } else {
+            original = EvaPasteboardSnapshot.capture(from: pasteboard)
+        }
+        let changeCount = copyToClipboard(text, on: pasteboard)
+        let pasted = await pasteText(text)
+        let hasTarget = pasted && focusedTextTargetExists()
+        if hasTarget {
+            scheduleClipboardRestore(original, ifChangeCountIs: changeCount)
+        }
+        return !hasTarget
+    }
+
+    /// Paste the newest successful transcript into the focused app.
+    func pasteLast(fromPanel: Bool = false) {
+        guard activeSessionID == nil else { return }
+        guard let entry = history.lastSuccessful else {
+            feedback.feedbackError()
+            return
+        }
+        Task { @MainActor in
+            let copiedOnly = await pasteOutsideSession(entry.text, fromPanel: fromPanel)
+            readout.set(copiedOnly ? .copied : .pasted(seconds: 0))
+            logInfo("Pasted last transcript (\(entry.text.count) chars)")
+        }
+    }
+
+    /// Transcribe a kept failed recording again, then paste it.
+    func retry(_ id: UUID? = nil, fromPanel: Bool = false) {
+        guard activeSessionID == nil else { return }
+        guard let entry = id.flatMap({ id in history.entries.first { $0.id == id } }) ?? history.newestFailed,
+              let url = history.audioURL(for: entry) else {
+            feedback.feedbackError()
+            return
+        }
+        Task { @MainActor in
+            readout.set(.writing)
+            do {
+                let text = try await retranscribe(url)
+                guard !text.isEmpty else { throw RetryProducedNothing() }
+                let copiedOnly = await pasteOutsideSession(text, fromPanel: fromPanel)
+                history.markRetried(entry.id, text: text, copiedOnly: copiedOnly)
+                readout.set(copiedOnly ? .copied : .pasted(seconds: readout.secondsSinceRelease))
+                feedback.feedbackSuccess()
+                logInfo("Retry succeeded (\(text.count) chars)")
+            } catch {
+                logWarning("Retry failed: \(error.localizedDescription)")
+                readout.set(.failed)
+                feedback.feedbackError()
+            }
+        }
+    }
+
+    private struct RetryProducedNothing: Error {}
+
+    private func retranscribe(_ url: URL) async throws -> String {
+        let language = TranscriptionLanguage.load()
+        switch TranscriptionChoice.load() {
+        case .geminiFast, .geminiRecorded:
+            if let text = try? await transcribeGeminiBeforeDeadline(audioURL: url, mode: loadGeminiTranscriptionMode(), timeout: .seconds(20)),
+               !text.isEmpty { return text }
+        case .codex:
+            if let text = try? await transcribeWithCodex(audioURL: url, language: language.code), !text.isEmpty { return text }
+        case .onDevice, .claude:
+            break
+        }
+        return try await LocalTranscriber.shared.transcribe(audioURL: url)
+    }
+
     /// Clipboard managers skip items marked transient (nspasteboard.org), so
     /// every dictation does not land in the user's clipboard history.
     private static let transientPasteboardType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
@@ -1341,13 +1487,22 @@ final class RecordingCoordinator: ObservableObject {
         switch outcome {
         case .silence:
             logInfo("Silent/accidental recording discarded locally")
+            readout.set(.nothingHeard)
             hideIndicator(sessionID: currentSessionID)
         case .failed(let reason):
+            if let url = retainedAudioURL,
+               history.addFailed(audioAt: url, appName: targetAppName, durationMs: recordedMilliseconds,
+                                 route: routeName, mode: activeGeminiTranscriptionMode.title.lowercased(),
+                                 language: TranscriptionLanguage.load().name, reason: reason) {
+                retainedAudioURL = nil
+                logInfo("Failed recording kept for retry")
+            }
             showError(reason)
         case .delivered:
             hideIndicator(sessionID: currentSessionID)
         case .cancelled(let reason):
             logInfo("Dictation session finished as cancelled (\(reason.rawValue))")
+            readout.set(.cancelled)
             hideIndicator(sessionID: currentSessionID)
         }
 

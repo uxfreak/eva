@@ -18,6 +18,8 @@ extension Notification.Name {
 extension KeyboardShortcuts.Name {
     // Default custom shortcut (Option + Space)
     static let toggleRecording = Self("toggleRecording", default: .init(.space, modifiers: [.option]))
+    // Paste the newest transcript anywhere (not Cmd+Shift+V: apps use it for "paste and match style").
+    static let pasteLast = Self("pasteLast", default: .init(.v, modifiers: [.control, .option]))
 }
 
 // MARK: - HotKey Manager
@@ -50,6 +52,10 @@ final class HotKeyManager: ObservableObject {
         // Only register after permissions are likely granted
         // This prevents auto-triggering permission dialogs
         updateRegistration()
+        KeyboardShortcuts.removeHandler(for: .pasteLast)
+        KeyboardShortcuts.onKeyUp(for: .pasteLast) {
+            Task { @MainActor in RecordingCoordinator.shared.pasteLast() }
+        }
     }
 
     private func updateRegistration() {

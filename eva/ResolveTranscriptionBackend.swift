@@ -12,7 +12,8 @@
 func resolveTranscriptionBackend(
     requested: TranscriptionBackend,
     hasAnthropicCredential: Bool,
-    hasGeminiCredential: Bool
+    hasGeminiCredential: Bool,
+    hasCodexCredential: Bool = false
 ) -> GeminiBackendResolution {
     switch requested {
     case .local:
@@ -21,6 +22,13 @@ func resolveTranscriptionBackend(
         return GeminiBackendResolution(selected: .anthropic, diagnostic: nil)
     case .gemini where hasGeminiCredential:
         return GeminiBackendResolution(selected: .gemini, diagnostic: nil)
+    case .codex where hasCodexCredential:
+        return GeminiBackendResolution(selected: .codex, diagnostic: nil)
+    case .codex:
+        return GeminiBackendResolution(
+            selected: .local,
+            diagnostic: "Codex sign-in unavailable; using local SpeechAnalyzer"
+        )
     case .anthropic:
         return GeminiBackendResolution(
             selected: .local,

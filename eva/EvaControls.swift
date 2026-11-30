@@ -93,7 +93,7 @@ struct EvaKeyStyle: ButtonStyle {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if let led {
-                    EvaLED(state: kind == .primary && led != .off ? .ready : led, size: 5)
+                    EvaLED(state: kind == .primary && led != .off ? .light : led, size: 5)
                         .padding(.top, 2)
                 }
             }
