@@ -42,6 +42,10 @@ final class RecordingCoordinator: ObservableObject {
     /// only ever touch the instance it captured, never a newer session's.
     private var liveTranscriber: GeminiLiveTranscriber?
 
+    /// Set when the recorded Gemini hedge already failed during Live
+    /// finalization, so the fallback goes straight to local transcription.
+    private var skipRecordedGemini = false
+
     /// Clipboard restore that waits for the target app to read Eva's Cmd+V.
     private var pendingClipboardRestore: PendingClipboardRestore?
 
@@ -688,6 +692,9 @@ final class RecordingCoordinator: ObservableObject {
             let text: String
 
             switch activeTranscriptionBackend {
+            case .gemini where skipRecordedGemini:
+                logInfo("Recorded Gemini already failed this session; using local SpeechAnalyzer")
+                text = try await LocalTranscriber.shared.transcribe(audioURL: fileURL)
             case .gemini:
                 do {
                     logInfo("Using Gemini 3.5 Transcribe (\(activeGeminiTranscriptionMode.title))")
@@ -779,21 +786,37 @@ final class RecordingCoordinator: ObservableObject {
             }
             bufferForwardingTask = nil
 
-            let finalizationStart = Date()
-            let text = try await live.stopStreaming()
-            guard isCurrentSession(sessionID), !Task.isCancelled else { return }
-            isGeminiLiveSession = false
-            liveTranscriber = nil
-            let elapsed = Date().timeIntervalSince(finalizationStart)
-            logInfo("Gemini Live transcription finalized in \(String(format: "%.2f", elapsed))s (\(text.count) chars)")
+            // Live text missing opening audio is never worth waiting for.
             if let loss = liveAudioLossDescription() {
-                logWarning("Gemini Live text is incomplete; using recorded Gemini transcription: \(loss)")
+                live.cancel()
+                liveTranscriber = nil
+                isGeminiLiveSession = false
+                logWarning("Gemini Live text would be incomplete; using recorded Gemini transcription: \(loss)")
                 let effects = advance(.liveFailed(sessionID: sessionID, reason: loss))
                 dispatchResolutionEffects(effects, sessionID: sessionID)
                 return
             }
-            let effects = advance(.liveTranscript(sessionID: sessionID, text: text))
-            dispatchResolutionEffects(effects, sessionID: sessionID)
+
+            let finalizationStart = Date()
+            let outcome = await finishLiveWithRecordedHedge(
+                live: live,
+                audioURL: retainedAudioURL,
+                mode: activeGeminiTranscriptionMode
+            )
+            live.cancel()
+            guard isCurrentSession(sessionID), !Task.isCancelled else { return }
+            isGeminiLiveSession = false
+            liveTranscriber = nil
+            let elapsed = String(format: "%.2f", Date().timeIntervalSince(finalizationStart))
+            switch outcome {
+            case .transcript(let text, let source):
+                logInfo("Gemini \(source) transcript won finalization in \(elapsed)s (\(text.count) chars)")
+                let effects = advance(.liveTranscript(sessionID: sessionID, text: text))
+                dispatchResolutionEffects(effects, sessionID: sessionID)
+            case .failed(let liveError, let recordedHedgeFailed):
+                skipRecordedGemini = recordedHedgeFailed
+                throw liveError
+            }
         } catch {
             live.cancel()
             guard isCurrentSession(sessionID), !Task.isCancelled else { return }
@@ -807,6 +830,84 @@ final class RecordingCoordinator: ObservableObject {
                 reason: error.localizedDescription
             ))
             dispatchResolutionEffects(effects, sessionID: sessionID)
+        }
+    }
+
+    private enum LiveFinalizationOutcome {
+        case transcript(String, source: String)
+        case failed(Error, recordedHedgeFailed: Bool)
+    }
+
+    private enum HedgeLeg {
+        case live(Result<String, Error>)
+        case recorded(Result<String, Error>?)
+    }
+
+    /// Live usually finalizes in ~0.35 s but sometimes stalls for seconds. If
+    /// it has not answered after geminiLiveHedgeDelay, run the recorded Gemini
+    /// route in parallel on the sealed WAV and take whichever text comes first.
+    private func finishLiveWithRecordedHedge(
+        live: GeminiLiveTranscriber,
+        audioURL: URL?,
+        mode: GeminiTranscriptionMode
+    ) async -> LiveFinalizationOutcome {
+        await withTaskGroup(of: HedgeLeg.self) { group in
+            group.addTask { @MainActor in
+                do {
+                    return .live(.success(try await live.stopStreaming()))
+                } catch {
+                    return .live(.failure(error))
+                }
+            }
+            group.addTask { @MainActor in
+                guard let audioURL else { return .recorded(nil) }
+                do {
+                    try await Task.sleep(for: geminiLiveHedgeDelay)
+                } catch {
+                    return .recorded(nil)
+                }
+                logInfo("Gemini Live has not finalized; starting recorded hedge")
+                do {
+                    return .recorded(.success(try await transcribeGeminiBeforeDeadline(
+                        audioURL: audioURL,
+                        mode: mode,
+                        timeout: .seconds(5)
+                    )))
+                } catch {
+                    return .recorded(.failure(error))
+                }
+            }
+
+            var liveError: Error?
+            var recordedFailed = false
+            var recordedFinished = false
+            for await leg in group {
+                switch leg {
+                case .live(.success(let text)):
+                    group.cancelAll()
+                    return .transcript(text, source: "Live")
+                case .live(.failure(let error)):
+                    liveError = error
+                case .recorded(.some(.success(let text))):
+                    group.cancelAll()
+                    return .transcript(text, source: "recorded hedge")
+                case .recorded(.some(.failure(let error))):
+                    logWarning("Recorded Gemini hedge failed: \(error.localizedDescription)")
+                    recordedFailed = true
+                    recordedFinished = true
+                case .recorded(.none):
+                    recordedFinished = true
+                }
+                // Live failed and the hedge cannot help any more: stop waiting.
+                if liveError != nil, recordedFinished {
+                    break
+                }
+            }
+            group.cancelAll()
+            return .failed(
+                liveError ?? GeminiLiveTranscriptionError.finalTranscriptTimedOut,
+                recordedHedgeFailed: recordedFailed
+            )
         }
     }
 
@@ -1206,6 +1307,7 @@ final class RecordingCoordinator: ObservableObject {
         isAnthropicSession = false
         isGeminiLiveSession = false
         usesStreamingRecorder = false
+        skipRecordedGemini = false
         activeTranscriptionBackend = .local
         activeGeminiTranscriptionMode = .regular
         activeGeminiTranscriptionTransport = .live

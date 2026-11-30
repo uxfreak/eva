@@ -22,11 +22,10 @@ extension GeminiLiveTranscriber {
         }
 
         state = .finalizing
-        // Finalization time grows with turn length; see geminiLiveFinalTimeout.
-        let finalTimeout = geminiLiveFinalTimeout(audioSeconds: Double(audioBytesSent) / 32_000)
+        // The coordinator hedges with the recorded route; see GeminiLiveFinalTimeout.
         finalTimeoutTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: finalTimeout)
+                try await Task.sleep(for: geminiLiveFinalTimeout)
             } catch {
                 return
             }

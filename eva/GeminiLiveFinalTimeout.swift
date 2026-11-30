@@ -2,21 +2,20 @@
 //  GeminiLiveFinalTimeout.swift
 //  eva
 //
-//  PURPOSE: Bound the wait for Gemini Live's final transcript after activityEnd.
-//  PURE: Yes.
-//  IN: Seconds of audio streamed in the turn.
-//  OUT: How long to wait before falling back to the recorded route.
-//  EVIDENCE: 30 Nov 2026 smoke runs, real-time paced: a 3 s clip finalized in
-//  0.57 s, a ~20 s clip in 3.3 s. Finalization grows with turn length, so a
-//  fixed 3 s limit discarded healthy long dictations.
+//  PURPOSE: Timing policy for finishing a Gemini Live turn.
+//  PURE: Yes (constants).
+//  EVIDENCE: 30 Nov 2026, ten real-time paced smoke runs against the live API:
+//  eight finals arrived in 0.33-0.57 s; two stalled for 3.3 s and 4.7 s,
+//  independent of clip length (a ~20 s clip also finalized in 0.5 s).
+//  POLICY: Wait briefly for Live; if it has not answered, start the recorded
+//  route in parallel and take whichever transcript arrives first. Live keeps a
+//  generous ceiling because the hedge already bounds the user's wait.
 //
 
 import Foundation
 
-func geminiLiveFinalTimeout(audioSeconds: Double) -> Duration {
-    let base = 3.0
-    let perAudioSecond = 0.15
-    let ceiling = 12.0
-    let seconds = min(ceiling, base + perAudioSecond * max(0, audioSeconds))
-    return .milliseconds(Int((seconds * 1000).rounded()))
-}
+/// How long after activityEnd Live may run alone before the recorded hedge starts.
+let geminiLiveHedgeDelay = Duration.milliseconds(1_200)
+
+/// Hard ceiling on waiting for Live's final transcript.
+let geminiLiveFinalTimeout = Duration.seconds(8)

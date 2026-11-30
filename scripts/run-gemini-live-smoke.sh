@@ -34,19 +34,8 @@ xcrun swiftc \
   "$project_root/eva/MakeGeminiLiveWebSocketRequest.swift" \
   "$project_root/eva/EncodeGeminiLiveCommand.swift" \
   "$project_root/eva/ParseGeminiLiveServerEvent.swift" \
-  "$project_root/eva/GeminiWebSocketContracts.swift" \
-  "$project_root/eva/MakeGeminiWebSocketHandshake.swift" \
-  "$project_root/eva/ValidateGeminiWebSocketHandshake.swift" \
-  "$project_root/eva/EncodeGeminiWebSocketFrame.swift" \
-  "$project_root/eva/DecodeGeminiWebSocketFrame.swift" \
   "$project_root/eva/DescribeGeminiWebSocketClose.swift" \
   "$project_root/eva/GeminiLiveWebSocket.swift" \
-  "$project_root/eva/GeminiLiveWebSocket+Connect.swift" \
-  "$project_root/eva/GeminiLiveWebSocket+Send.swift" \
-  "$project_root/eva/GeminiLiveWebSocket+Receive.swift" \
-  "$project_root/eva/GeminiLiveWebSocket+ReadBytes.swift" \
-  "$project_root/eva/GeminiLiveWebSocket+SendBytes.swift" \
-  "$project_root/eva/GeminiLiveWebSocket+Cancel.swift" \
   "$project_root/scripts/gemini-live-smoke/EmitGeminiLiveSmokeDiagnostic.swift" \
   "$project_root/scripts/gemini-live-smoke/main.swift" \
   -o "$smoke_dir/gemini-live-smoke"

@@ -9,12 +9,10 @@ precondition(GeminiTranscriptionMode.smart.apiValue == "smart")
 precondition(GeminiTranscriptionMode.regular.liveAPIValue == "VERBATIM")
 precondition(GeminiTranscriptionMode.smart.liveAPIValue == "SMART")
 
-// Live final timeout grows with turn length (a ~20 s turn needed 3.3 s).
-precondition(geminiLiveFinalTimeout(audioSeconds: 0) == .seconds(3))
-precondition(geminiLiveFinalTimeout(audioSeconds: 20) == .milliseconds(6000))
-precondition(geminiLiveFinalTimeout(audioSeconds: 20) > .milliseconds(3296))
-precondition(geminiLiveFinalTimeout(audioSeconds: 600) == .seconds(12))
-precondition(geminiLiveFinalTimeout(audioSeconds: -5) == .seconds(3))
+// Live finalization policy: hedge well after the typical final (~0.35 s),
+// and let Live outlast the observed 4.7 s stall.
+precondition(geminiLiveHedgeDelay > .milliseconds(600) && geminiLiveHedgeDelay < .seconds(2))
+precondition(geminiLiveFinalTimeout > .milliseconds(4_698))
 
 let defaultsSuite = "eva.gemini-contract-tests.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: defaultsSuite)!
@@ -96,59 +94,17 @@ let liveErrorEvent = try parseGeminiLiveServerEvent(
 )
 precondition(liveErrorEvent == .failure("Rate limited"))
 
-let handshake = try makeGeminiWebSocketHandshake(
-    url: liveRequest.url!,
-    nonce: Data("the sample nonce".utf8)
-)
-precondition(handshake.expectedAccept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
-precondition(String(data: handshake.request, encoding: .utf8)?.contains("GET /ws/") == true)
-try validateGeminiWebSocketHandshake(
-    headerData: Data(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n".utf8
-    ),
-    expectedAccept: handshake.expectedAccept
-)
-
-let maskedHello = try encodeGeminiWebSocketFrame(
-    opcode: .text,
-    payload: Data("Hello".utf8),
-    mask: Data([0x37, 0xFA, 0x21, 0x3D])
-)
-precondition(maskedHello == Data([0x81, 0x85, 0x37, 0xFA, 0x21, 0x3D, 0x7F, 0x9F, 0x4D, 0x51, 0x58]))
-let incompleteFrame = try decodeGeminiWebSocketFrame(from: Data([0x81]))
-precondition(incompleteFrame == nil)
-let decodedHello = try decodeGeminiWebSocketFrame(
-    from: Data([0x81, 0x05]) + Data("Hello".utf8)
-)
-precondition(decodedHello?.opcode == .text)
-precondition(decodedHello?.payload == Data("Hello".utf8))
-precondition(decodedHello?.consumedBytes == 7)
-
-do {
-    try validateGeminiWebSocketHandshake(
-        headerData: Data("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n\r\n".utf8),
-        expectedAccept: handshake.expectedAccept
-    )
-    preconditionFailure("Non-101 upgrades must fail")
-} catch GeminiLiveTranscriptionError.connectionFailed(let message) {
-    precondition(message.contains("HTTP/1.1 403 Forbidden"))
-}
-
-let normalClose = describeGeminiWebSocketClose(payload: Data([0x03, 0xE8]) + Data("bye".utf8))
-precondition(normalClose.code == 1000)
-precondition(normalClose.reason == "bye")
-precondition(normalClose.echoPayload == Data([0x03, 0xE8]))
+let normalClose = describeGeminiWebSocketClose(code: 1000, reason: Data("bye".utf8))
+precondition(normalClose.code == 1000 && normalClose.reason == "bye")
 precondition(normalClose.description.contains("1000") && normalClose.description.contains("bye"))
-let policyClose = describeGeminiWebSocketClose(payload: Data([0x03, 0xF0]) + Data("Quota exceeded".utf8))
-precondition(policyClose.code == 1008)
-precondition(policyClose.description.contains("Quota exceeded"))
-let emptyClose = describeGeminiWebSocketClose(payload: Data())
-precondition(emptyClose.code == nil && emptyClose.echoPayload.isEmpty)
-let invalidReasonClose = describeGeminiWebSocketClose(payload: Data([0x03, 0xE8, 0xFF, 0xFE]))
-precondition(invalidReasonClose.code == 1000 && invalidReasonClose.reason == "<invalid UTF-8 reason>")
-let closeFrame = try decodeGeminiWebSocketFrame(from: Data([0x88, 0x02, 0x03, 0xE8]))
-precondition(closeFrame?.opcode == .close)
-precondition(describeGeminiWebSocketClose(payload: closeFrame!.payload).code == 1000)
+let policyClose = describeGeminiWebSocketClose(code: 1008, reason: Data("Quota exceeded".utf8))
+precondition(policyClose.code == 1008 && policyClose.description.contains("Quota exceeded"))
+let emptyClose = describeGeminiWebSocketClose(code: 0, reason: nil)
+precondition(emptyClose.code == nil && emptyClose.reason.isEmpty)
+let invalidReasonClose = describeGeminiWebSocketClose(code: 1000, reason: Data([0xFF, 0xFE]))
+precondition(invalidReasonClose.reason == "<invalid UTF-8 reason>")
+let longReason = describeGeminiWebSocketClose(code: 1011, reason: Data(String(repeating: "x", count: 500).utf8))
+precondition(longReason.reason.count == 200)
 
 let startRequest = try makeGeminiUploadStartRequest(
     GeminiUploadStartInput(

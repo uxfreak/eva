@@ -2,24 +2,18 @@
 //  DescribeGeminiWebSocketClose.swift
 //  eva
 //
-//  PURPOSE: Turn an RFC 6455 close-frame payload into a diagnosable message and an echo payload.
+//  PURPOSE: Turn a WebSocket close code and reason into a diagnosable message.
 //  PURE: Yes.
-//  IN: The unmasked close payload (optional 2-byte big-endian code, then UTF-8 reason).
-//  OUT: The close code (nil when absent), the reason text, and a human-readable description.
-//  INVARIANTS: Never throws; malformed or non-UTF-8 reasons degrade to a placeholder; reason is bounded.
+//  IN: Close code (URLSessionWebSocketTask.CloseCode raw value; 0 = none) and
+//  optional UTF-8 reason bytes.
+//  OUT: Code, sanitized reason (at most 200 characters) and a description.
 //
 
 import Foundation
 
-struct GeminiWebSocketClose: Equatable, Sendable {
-    let code: UInt16?
+nonisolated struct GeminiWebSocketClose: Equatable, Sendable {
+    let code: Int?
     let reason: String
-
-    /// RFC 6455 §5.5.1: the endpoint echoes the received status code (or an empty body).
-    var echoPayload: Data {
-        guard let code else { return Data() }
-        return Data([UInt8(code >> 8), UInt8(code & 0xFF)])
-    }
 
     var description: String {
         guard let code else { return "WebSocket closed by server (no status code)" }
@@ -28,20 +22,16 @@ struct GeminiWebSocketClose: Equatable, Sendable {
     }
 }
 
-nonisolated func describeGeminiWebSocketClose(payload: Data) -> GeminiWebSocketClose {
-    let bytes = [UInt8](payload)
-    guard bytes.count >= 2 else {
-        return GeminiWebSocketClose(code: nil, reason: "")
-    }
-    let code = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
-    let reasonBytes = Data(bytes[2...])
-    let reason: String
-    if reasonBytes.isEmpty {
-        reason = ""
-    } else if let text = String(data: reasonBytes, encoding: .utf8) {
-        reason = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+nonisolated func describeGeminiWebSocketClose(code: Int, reason: Data?) -> GeminiWebSocketClose {
+    let reasonText: String
+    if let reason, !reason.isEmpty {
+        if let text = String(data: reason, encoding: .utf8) {
+            reasonText = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        } else {
+            reasonText = "<invalid UTF-8 reason>"
+        }
     } else {
-        reason = "<invalid UTF-8 reason>"
+        reasonText = ""
     }
-    return GeminiWebSocketClose(code: code, reason: reason)
+    return GeminiWebSocketClose(code: code == 0 ? nil : code, reason: reasonText)
 }

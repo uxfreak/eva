@@ -23,11 +23,6 @@ xcrun swiftc \
   "$project_root/eva/MakeGeminiLiveWebSocketRequest.swift" \
   "$project_root/eva/EncodeGeminiLiveCommand.swift" \
   "$project_root/eva/ParseGeminiLiveServerEvent.swift" \
-  "$project_root/eva/GeminiWebSocketContracts.swift" \
-  "$project_root/eva/MakeGeminiWebSocketHandshake.swift" \
-  "$project_root/eva/ValidateGeminiWebSocketHandshake.swift" \
-  "$project_root/eva/EncodeGeminiWebSocketFrame.swift" \
-  "$project_root/eva/DecodeGeminiWebSocketFrame.swift" \
   "$project_root/eva/DescribeGeminiWebSocketClose.swift" \
   "$project_root/eva/MakeGeminiUploadStartRequest.swift" \
   "$project_root/eva/ParseGeminiUploadResponse.swift" \
