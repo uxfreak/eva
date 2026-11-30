@@ -1,0 +1,22 @@
+# Build artifacts
+build/
+build-*/
+dist/
+DerivedData/
+*.xcarchive
+
+# Models (too large for git, download separately)
+Models/
+
+# Xcode user-specific files
+*.xcuserstate
+xcuserdata/
+
+# macOS
+.DS_Store
+._*
+*.swp
+*~
+
+# Logs
+*.log

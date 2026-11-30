@@ -1,0 +1,9 @@
+{
+  "name": "eva",
+  "createdAt": "2026-08-27T10:23:01.929Z",
+  "version": 3,
+  "current": {
+    "sourceId": "S003",
+    "role": "tooling"
+  }
+}

@@ -1,0 +1,3 @@
+Recent physical testing exposed one post-capture regression in the installed Eva build. Input and the session machine behave correctly, with no Back/cancel events, but every release fails before transcription because the audio tap closure retains the WAV writer after `stopStreaming()`. The analyzer therefore reads an unfinalized file and produces `Foundation._GenericObjCError error 0`.
+
+The failure is independently reproduced with AVFoundation: read fails while the writer is alive and succeeds after release. No source or installed app change has been made during diagnosis. Next action, once authorized, is to release writer ownership before analysis, add an immediate-read regression test, rebuild, sign, install, and verify with a physical dictation.

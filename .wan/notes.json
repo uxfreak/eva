@@ -1,0 +1,198 @@
+{
+  "notes": [
+    {
+      "id": "S001-01",
+      "sourceId": "S001",
+      "role": "architecture",
+      "noteType": "observation",
+      "content": "Session identity now separates user intent from provider lifecycles: Live failure cannot stop held capture, only sealed speech can fall back, Back cancels, and stale work is inert.",
+      "tags": [],
+      "createdAt": "2026-08-27T10:46:39.969Z",
+      "updatedAt": null,
+      "detail": ".wan/drafts/notes/session-machine.md",
+      "refs": [
+        {
+          "path": "eva/ReduceDictationSession.swift",
+          "lines": "18-44"
+        },
+        {
+          "path": "eva/ReduceDictationSession.swift",
+          "lines": "67-126"
+        },
+        {
+          "path": "eva/RecordingCoordinator.swift",
+          "lines": "205-225"
+        },
+        {
+          "path": "eva/RecordingCoordinator.swift",
+          "lines": "378-418"
+        },
+        {
+          "path": "eva/SiriRemoteReportDecoder.swift",
+          "lines": "9-46"
+        }
+      ],
+      "taskIds": [
+        "T001"
+      ]
+    },
+    {
+      "id": "S001-02",
+      "sourceId": "S001",
+      "role": "verification",
+      "noteType": "observation",
+      "content": "Deterministic contracts and installed-release evidence cover the known failure traces; the only unautomated boundary is physical Back HID delivery during a real capture.",
+      "tags": [],
+      "createdAt": "2026-08-27T10:46:40.074Z",
+      "updatedAt": null,
+      "detail": ".wan/drafts/notes/release-proof.md",
+      "refs": [
+        {
+          "path": "scripts/dictation-session-contract-tests/main.swift",
+          "lines": "20-31"
+        },
+        {
+          "path": "scripts/dictation-session-contract-tests/main.swift",
+          "lines": "34-133"
+        },
+        {
+          "path": "CLAUDE.md",
+          "lines": "14-29"
+        }
+      ],
+      "taskIds": [
+        "T001"
+      ]
+    },
+    {
+      "id": "S001-03",
+      "sourceId": "S001",
+      "role": "verification",
+      "noteType": "observation",
+      "content": "Paste delivery is now a conditional full-pasteboard transaction: Eva restores only its own write and preserves any newer user or app clipboard owner.",
+      "tags": [],
+      "createdAt": "2026-08-27T10:51:10.223Z",
+      "updatedAt": null,
+      "detail": ".wan/drafts/notes/pasteboard-transaction.md",
+      "refs": [
+        {
+          "path": "eva/EvaPasteboardSnapshot.swift",
+          "lines": "14-53"
+        },
+        {
+          "path": "eva/RecordingCoordinator.swift",
+          "lines": "796-831"
+        },
+        {
+          "path": "scripts/pasteboard-transaction-contract-tests/main.swift",
+          "lines": "12-64"
+        }
+      ],
+      "taskIds": [
+        "T001"
+      ]
+    },
+    {
+      "id": "S002-01",
+      "sourceId": "S002",
+      "role": "diagnosis",
+      "noteType": "observation",
+      "content": "The apparent cancellations are analyzer failures: the audio tap retains the WAV writer after stop, leaving the header unfinalized; the exact Foundation error was reproduced while the writer remained alive and disappeared after release.",
+      "tags": [],
+      "createdAt": "2026-08-27T11:25:10.654Z",
+      "updatedAt": null,
+      "detail": ".wan/drafts/notes/wav-writer-lifetime.md",
+      "refs": [
+        {
+          "path": "eva/AudioRecorder.swift",
+          "lines": "49-95"
+        },
+        {
+          "path": "eva/AudioRecorder.swift",
+          "lines": "110-128"
+        },
+        {
+          "path": "eva/AnalyzeRecordedSpeech.swift",
+          "lines": "14-25"
+        }
+      ],
+      "taskIds": [
+        "T002"
+      ]
+    },
+    {
+      "id": "S003-01",
+      "sourceId": "S003",
+      "role": "implementation",
+      "noteType": "observation",
+      "content": "Recorder stop now seals AVAudioFile synchronously through a retained-tap-safe wrapper; the exact immediate-read regression and the broader Release gates pass.",
+      "tags": [],
+      "createdAt": "2026-08-27T11:31:55.348Z",
+      "updatedAt": null,
+      "detail": ".wan/drafts/notes/wav-sealing-fix.md",
+      "refs": [
+        {
+          "path": "eva/SynchronizedAudioFileWriter.swift",
+          "lines": "18-58"
+        },
+        {
+          "path": "eva/AudioRecorder.swift",
+          "lines": "55-139"
+        },
+        {
+          "path": "eva/AudioRecorder.swift",
+          "lines": "162-251"
+        },
+        {
+          "path": "scripts/audio-file-sealing-contract-tests/main.swift",
+          "lines": "12-64"
+        }
+      ],
+      "taskIds": [
+        "T003"
+      ]
+    },
+    {
+      "id": "S003-02",
+      "sourceId": "S003",
+      "role": "tooling",
+      "noteType": "observation",
+      "content": "Physical testing corrected the initial writer-lifetime diagnosis: AVAudioFile throws at a read past exact WAV EOF, and the analyzer treated normal completion as corruption. Length-bounded reads eliminated the error; two physical Siri Remote runs produced capture evidence, sub-0.6-second Gemini Live finals, successful paste, and clipboard restoration.",
+      "tags": [],
+      "createdAt": "2026-08-27T11:49:17.244Z",
+      "updatedAt": null,
+      "refs": [
+        {
+          "path": "/Users/kasa/Library/Application Support/eva/Logs/eva.log",
+          "lines": "19863-19981"
+        }
+      ],
+      "taskIds": [
+        "T003"
+      ]
+    },
+    {
+      "id": "S003-03",
+      "sourceId": "S003",
+      "role": "tooling",
+      "noteType": "observation",
+      "content": "Build 7 preserves opening Siri Remote audio while Gemini Live connects: a 640-chunk bounded queue covers at least ten seconds at the conservative observed rate, and runtime diagnostics report retained or dropped startup chunks.",
+      "tags": [],
+      "createdAt": "2026-09-22T08:46:07.560Z",
+      "updatedAt": null,
+      "refs": [
+        {
+          "path": "eva/StreamingCaptureBufferPolicy.swift",
+          "lines": "13-31"
+        },
+        {
+          "path": "eva/RecordingCoordinator.swift",
+          "lines": "346-379"
+        }
+      ],
+      "taskIds": [
+        "T005"
+      ]
+    }
+  ]
+}

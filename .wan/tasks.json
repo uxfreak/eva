@@ -1,0 +1,161 @@
+{
+  "tasks": [
+    {
+      "id": "T001",
+      "title": "Make Eva dictation resilient and cancellable",
+      "intent": "Microphone capture must follow user intent independently of cloud transport; Back cancels; fallbacks consume only sealed audio; stale sessions never paste.",
+      "status": "done",
+      "parentId": null,
+      "createdAt": "2026-08-27T10:23:01.989Z",
+      "updatedAt": "2026-08-27T10:51:10.318Z",
+      "completedAt": "2026-08-27T10:51:10.318Z"
+    },
+    {
+      "id": "T002",
+      "title": "Diagnose post-release Eva cancellations",
+      "intent": "Determine why every physical dictation appears to cancel after release without changing runtime state.",
+      "status": "done",
+      "parentId": null,
+      "createdAt": "2026-08-27T11:25:10.496Z",
+      "updatedAt": "2026-08-27T11:25:10.718Z",
+      "completedAt": "2026-08-27T11:25:10.718Z"
+    },
+    {
+      "id": "T003",
+      "title": "Fix Eva WAV sealing regression",
+      "intent": "Make stopped capture immediately readable without relying on closure deallocation timing, then rebuild and install verified Release.",
+      "status": "done",
+      "parentId": null,
+      "createdAt": "2026-08-27T11:26:41.964Z",
+      "updatedAt": "2026-08-27T11:49:17.300Z",
+      "completedAt": "2026-08-27T11:49:17.300Z"
+    },
+    {
+      "id": "T004",
+      "title": "Fix Eva macOS 27 audio-stream crash",
+      "intent": "Keep cloud PCM capture independent of Speech.framework and normalize owned PCM only at the local transcription boundary.",
+      "status": "done",
+      "parentId": null,
+      "createdAt": "2026-09-16T04:50:00.000Z",
+      "updatedAt": "2026-09-16T04:59:00.000Z",
+      "completedAt": "2026-09-16T04:59:00.000Z"
+    },
+    {
+      "id": "T005",
+      "title": "Preserve opening Siri Remote audio while Gemini Live connects",
+      "status": "done",
+      "parentId": null,
+      "createdAt": "2026-09-22T08:41:04.888Z",
+      "updatedAt": "2026-09-22T08:46:07.598Z",
+      "completedAt": "2026-09-22T08:46:07.598Z"
+    }
+  ],
+  "focusedId": null,
+  "history": [
+    {
+      "at": "2026-08-27T10:23:01.989Z",
+      "taskId": "T001",
+      "action": "created",
+      "detail": "Make Eva dictation resilient and cancellable"
+    },
+    {
+      "at": "2026-08-27T10:23:02.023Z",
+      "taskId": "T001",
+      "action": "focused"
+    },
+    {
+      "at": "2026-08-27T10:51:10.318Z",
+      "taskId": "T001",
+      "action": "completed"
+    },
+    {
+      "at": "2026-08-27T10:51:10.318Z",
+      "taskId": "T001",
+      "action": "blurred"
+    },
+    {
+      "at": "2026-08-27T11:25:10.496Z",
+      "taskId": "T002",
+      "action": "created",
+      "detail": "Diagnose post-release Eva cancellations"
+    },
+    {
+      "at": "2026-08-27T11:25:10.572Z",
+      "taskId": "T002",
+      "action": "focused"
+    },
+    {
+      "at": "2026-08-27T11:25:10.718Z",
+      "taskId": "T002",
+      "action": "completed"
+    },
+    {
+      "at": "2026-08-27T11:25:10.718Z",
+      "taskId": "T002",
+      "action": "blurred"
+    },
+    {
+      "at": "2026-08-27T11:26:41.964Z",
+      "taskId": "T003",
+      "action": "created",
+      "detail": "Fix Eva WAV sealing regression"
+    },
+    {
+      "at": "2026-08-27T11:26:42.037Z",
+      "taskId": "T003",
+      "action": "focused"
+    },
+    {
+      "at": "2026-08-27T11:49:17.300Z",
+      "taskId": "T003",
+      "action": "completed"
+    },
+    {
+      "at": "2026-08-27T11:49:17.300Z",
+      "taskId": "T003",
+      "action": "blurred"
+    },
+    {
+      "at": "2026-09-16T04:50:00.000Z",
+      "taskId": "T004",
+      "action": "created",
+      "detail": "Fix Eva macOS 27 audio-stream crash"
+    },
+    {
+      "at": "2026-09-16T04:50:00.000Z",
+      "taskId": "T004",
+      "action": "focused"
+    },
+    {
+      "at": "2026-09-16T04:59:00.000Z",
+      "taskId": "T004",
+      "action": "completed"
+    },
+    {
+      "at": "2026-09-16T04:59:00.000Z",
+      "taskId": "T004",
+      "action": "blurred"
+    },
+    {
+      "at": "2026-09-22T08:41:04.888Z",
+      "taskId": "T005",
+      "action": "created",
+      "detail": "Preserve opening Siri Remote audio while Gemini Live connects"
+    },
+    {
+      "at": "2026-09-22T08:41:04.925Z",
+      "taskId": "T005",
+      "action": "focused"
+    },
+    {
+      "at": "2026-09-22T08:46:07.598Z",
+      "taskId": "T005",
+      "action": "completed"
+    },
+    {
+      "at": "2026-09-22T08:46:07.598Z",
+      "taskId": "T005",
+      "action": "blurred"
+    }
+  ]
+}

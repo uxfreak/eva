@@ -1,0 +1,56 @@
+{
+  "sessions": [
+    {
+      "id": "SES-001",
+      "intent": "Implement typed Eva dictation state machine, remote Back cancellation, sealed-audio fallback, preemption, silence handling, and verification.",
+      "startedAt": "2026-08-27T10:23:02.056Z",
+      "endedAt": "2026-08-27T10:51:10.359Z",
+      "notesAdded": [
+        "S001-01",
+        "S001-02",
+        "S001-03"
+      ],
+      "labelsAdded": [],
+      "sourcesAdded": [],
+      "summary": "Implemented, contract-tested, signed, installed, and runtime-verified the cancellable Eva dictation machine, silent-press filtering, bounded fallback, stale-result protection, Back HID decoding, and transactional pasteboard delivery. Physical Back delivery remains the sole user-operated boundary."
+    },
+    {
+      "id": "SES-002",
+      "intent": "Diagnose recent Eva physical dictation failures from logs and reproduce the failing audio boundary.",
+      "startedAt": "2026-08-27T11:25:10.538Z",
+      "endedAt": "2026-08-27T11:25:10.749Z",
+      "notesAdded": [
+        "S002-01"
+      ],
+      "labelsAdded": [],
+      "sourcesAdded": [],
+      "summary": "Confirmed from five physical traces and an isolated AVFoundation probe that apparent cancellation is an unfinalized-WAV writer-lifetime regression; no app change made."
+    },
+    {
+      "id": "SES-003",
+      "intent": "Implement explicit synchronized WAV sealing, regression proof, Release deployment, and physical-log verification.",
+      "startedAt": "2026-08-27T11:26:42.002Z",
+      "endedAt": "2026-08-27T11:49:17.337Z",
+      "notesAdded": [
+        "S003-01",
+        "S003-02"
+      ],
+      "labelsAdded": [],
+      "sourcesAdded": [],
+      "summary": "Confirmed the real failure was an AVAudioFile read past exact EOF, added a length-bounded analyzer and whole-file regression, passed all four contract suites and Debug/Release builds, installed the signed matching artifact, and verified two physical Siri Remote dictations end to end."
+    },
+    {
+      "id": "SES-004",
+      "intent": "Repair Eva opening-audio loss, produce and install the signed build, then remove superseded builds.",
+      "startedAt": "2026-09-22T08:41:04.956Z",
+      "endedAt": "2026-09-22T08:46:07.635Z",
+      "notesAdded": [
+        "S003-03"
+      ],
+      "labelsAdded": [],
+      "sourcesAdded": [],
+      "summary": "Fixed deterministic startup audio loss, built and installed signed Eva build 7, removed the superseded app bundle, and verified a complete Siri Remote dictation with zero startup drops."
+    }
+  ],
+  "openSessionId": null
+}
