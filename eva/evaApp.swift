@@ -49,6 +49,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         LaunchAtStartupRegistrationRepair.runIfNeeded()
         Instrument.registerFonts()
+        if UIGallery.runIfRequested() {
+            NSApp.terminate(nil)
+            return
+        }
 
         // Monitor thermal state changes
         thermalObserver = NotificationCenter.default.addObserver(

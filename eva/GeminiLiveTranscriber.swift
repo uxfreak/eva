@@ -32,12 +32,16 @@ final class GeminiLiveTranscriber {
     var setupContinuation: CheckedContinuation<Void, any Error>?
     var finalContinuation: CheckedContinuation<String, any Error>?
     var lastInterimTranscript = ""
+    var liveInterimText = ""
     var finalTranscript = ""
     var audioChunkCount = 0
     /// 16 kHz mono Int16 bytes sent this turn (32,000 per second of audio).
     var audioBytesSent = 0
     /// Mode the session was set up for; begin() never changes it.
     var preparedMode: GeminiTranscriptionMode?
+    var preparedLanguage = ""
+    /// Interim words as they arrive (for the readout); never the result.
+    var onInterim: ((String) -> Void)?
 
     init(
         credentialProvider: @escaping CredentialProvider = {

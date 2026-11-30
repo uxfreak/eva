@@ -192,7 +192,7 @@ struct ContentView: View {
     }
 
     private var pasteLastShortcut: String {
-        KeyboardShortcuts.getShortcut(for: .pasteLast).map { "\($0)".lowercased() } ?? "ctrl opt v"
+        shortcutLegend(.pasteLast) ?? "ctrl opt v"
     }
 
     @ViewBuilder

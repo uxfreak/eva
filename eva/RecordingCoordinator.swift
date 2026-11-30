@@ -48,6 +48,7 @@ final class RecordingCoordinator: ObservableObject {
     private struct LiveStandby {
         let live: GeminiLiveTranscriber
         let mode: GeminiTranscriptionMode
+        let language: String
         let prepare: Task<Void, any Error>
         let expiry: Task<Void, Never>
     }
@@ -143,15 +144,16 @@ final class RecordingCoordinator: ObservableObject {
     private func armLiveStandby(mode: GeminiTranscriptionMode) {
         cancelLiveStandby()
         let live = GeminiLiveTranscriber()
+        let language = TranscriptionLanguage.load().code
         let prepare = Task { @MainActor in
-            try await live.prepare(mode: mode)
+            try await live.prepare(mode: mode, languageCode: language)
         }
         let expiry = Task { @MainActor [weak self] in
             try? await Task.sleep(for: geminiLiveStandbyWindow)
             guard !Task.isCancelled, let self, self.liveStandby?.live === live else { return }
             self.cancelLiveStandby()
         }
-        liveStandby = LiveStandby(live: live, mode: mode, prepare: prepare, expiry: expiry)
+        liveStandby = LiveStandby(live: live, mode: mode, language: language, prepare: prepare, expiry: expiry)
     }
 
     /// The standby for this mode, removed from the coordinator; nil otherwise.
@@ -160,6 +162,7 @@ final class RecordingCoordinator: ObservableObject {
         liveStandby = nil
         standby.expiry.cancel()
         guard standby.mode == mode,
+              standby.language == TranscriptionLanguage.load().code,
               standby.live.state == .connecting || standby.live.state == .ready else {
             standby.prepare.cancel()
             standby.live.cancel()
@@ -429,6 +432,11 @@ final class RecordingCoordinator: ObservableObject {
                 let standby = isGeminiLiveSession ? takeLiveStandby(mode: mode) : nil
                 let live = isGeminiLiveSession ? (standby?.live ?? GeminiLiveTranscriber()) : nil
                 liveTranscriber = live
+                let languageCode = TranscriptionLanguage.load().code
+                live?.onInterim = { [weak self] text in
+                    guard let self, self.isCurrentSession(sessionID) else { return }
+                    self.readout.liveText = text
+                }
                 let startTask = Task {
                     if let live, let standby {
                         do {
@@ -440,9 +448,9 @@ final class RecordingCoordinator: ObservableObject {
                             try Task.checkCancellation()
                             logInfo("Gemini Live: standby unusable (\(error.localizedDescription)); starting fresh")
                         }
-                        try await live.startStreaming(inputFormat: format, mode: mode)
+                        try await live.startStreaming(inputFormat: format, mode: mode, languageCode: languageCode)
                     } else if let live {
-                        try await live.startStreaming(inputFormat: format, mode: mode)
+                        try await live.startStreaming(inputFormat: format, mode: mode, languageCode: languageCode)
                     } else {
                         try await AnthropicTranscriber.shared.startStreaming(inputFormat: format)
                     }

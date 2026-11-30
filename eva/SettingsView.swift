@@ -25,9 +25,20 @@ struct SettingsView: View {
     @EvaState private var sounds = true
     @EvaState private var followCursor = false
     @EvaState private var keepHistory = true
+    var scrolls = true
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        Group {
+            if scrolls {
+                ScrollView(.vertical, showsIndicators: false) { content }
+            } else {
+                content
+            }
+        }
+        .onAppear(perform: load)
+    }
+
+    private var content: some View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text("settings")
@@ -118,8 +129,6 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 32)
             .padding(.bottom, 26)
-        }
-        .onAppear(perform: load)
     }
 
     private func load() {

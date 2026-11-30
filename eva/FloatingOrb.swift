@@ -308,196 +308,51 @@ final class FloatingOrbController: ObservableObject {
 
 struct FloatingOrbView: View {
     @ObservedObject var controller: FloatingOrbController
+    @ObservedObject private var readout = DictationReadout.shared
 
-    @EvaState private var breatheScale: CGFloat = 1.0
-
+    /// Follow-cursor chip (spec §5.4): the readout's state in a small dark chip by the caret.
     var body: some View {
-        // Liquid Glass orb - icons inside glass container for vibrant treatment
-        iconView
-            .frame(width: 44, height: 44)
-            .modifier(GlassCompatModifier())
-            .scaleEffect(breatheScale)
-            .frame(width: 64, height: 64)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 2.5).repeatForever(autoreverses: true)) {
-                    breatheScale = 1.04
+        HStack(spacing: 6) {
+            EvaLED(state: readout.state.led, size: 7)
+            Group {
+                if readout.state == .listening {
+                    TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                        Text(elapsed(at: context.date)).monospacedDigit()
+                    }
+                } else {
+                    Text(chipWord)
                 }
             }
-    }
-
-    // Accent color - Royal Gold from Eva color palette
-    private let accentColor = EvaColors.royalGold
-
-    @ViewBuilder
-    private var iconView: some View {
-        switch controller.currentState {
-        case .idle:
-            Image(systemName: "mic.fill")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(accentColor)
-
-        case .listening:
-            // Live waveform visualization
-            LiveWaveformView(audioLevel: controller.audioLevel, color: accentColor)
-
-        case .transcribing:
-            // Minimal loading - three pulsing dots
-            MinimalLoader(color: accentColor)
-
-        case .success:
-            Image(systemName: "checkmark")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(EvaColors.granted)
-
-        case .error:
-            Image(systemName: "xmark")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(EvaColors.error)
+            .font(Instrument.mono(11, .semibold))
+            .foregroundStyle(Color(hex: 0xF2EFE8))
+            .lineLimit(1)
         }
+        .padding(.horizontal, 9)
+        .frame(height: 24)
+        .background(Capsule().fill(Color(hex: 0x111113).opacity(0.92)))
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
+        .shadow(color: .black.opacity(0.22), radius: 6, y: 3)
+        .scaleEffect(readout.state == .idle ? 0.85 : 1)
+        .opacity(readout.state == .idle ? 0 : 1)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: readout.state)
+        .frame(width: 104, height: 104)
+        .environment(\.colorScheme, .dark)
     }
-}
 
-// MARK: - Live Waveform View
-
-struct LiveWaveformView: View {
-    let audioLevel: Float
-    let color: Color
-
-    private let barCount = 5
-    private let barSpacing: CGFloat = 2
-    private let barWidth: CGFloat = 2
-    private let maxHeight: CGFloat = 18
-    private let minHeight: CGFloat = 3
-
-    var body: some View {
-        HStack(spacing: barSpacing) {
-            ForEach(0..<barCount, id: \.self) { index in
-                WaveformBar(
-                    height: barHeight(for: index),
-                    maxHeight: maxHeight,
-                    color: color
-                )
-            }
+    private var chipWord: String {
+        switch readout.state {
+        case .writing: "writing"
+        case .pasted: "pasted"
+        case .nothingHeard: "nothing"
+        case .failed: "retry"
+        case .copied: "copied"
+        case .cancelled: "cancelled"
+        default: ""
         }
     }
 
-    private func barHeight(for index: Int) -> CGFloat {
-        let level = CGFloat(audioLevel)
-
-        // Create varied heights based on index and audio level
-        // Middle bars are taller, edges are shorter
-        let centerIndex = CGFloat(barCount - 1) / 2.0
-        let distanceFromCenter = abs(CGFloat(index) - centerIndex) / centerIndex
-        let baseMultiplier = 1.0 - (distanceFromCenter * 0.4)
-
-        // Add some variation
-        let variation = sin(Double(index) * 1.5 + Double(level) * 10) * 0.2 + 0.8
-
-        let height = minHeight + (maxHeight - minHeight) * level * baseMultiplier * variation
-        return max(minHeight, min(maxHeight, height))
-    }
-}
-
-struct WaveformBar: View {
-    let height: CGFloat
-    let maxHeight: CGFloat
-    let color: Color
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 1)
-            .fill(color)
-            .frame(width: 2, height: height)
-            .animation(.easeOut(duration: 0.08), value: height)
-    }
-}
-
-// MARK: - Minimal Loader
-
-struct MinimalLoader: View {
-    let color: Color
-    @EvaState private var phase: Int = 0
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<3, id: \.self) { index in
-                Circle()
-                    .fill(color)
-                    .frame(width: 5, height: 5)
-                    .opacity(phase == index ? 1.0 : 0.3)
-            }
-        }
-        .onAppear {
-            Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    phase = (phase + 1) % 3
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Glass Effect Compatibility
-
-struct GlassCompatModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(macOS 26, *) {
-            content
-                .glassEffect(.clear, in: .circle)  // Liquid glass effect
-                .overlay {
-                    GlassEdgeBorder()
-                }
-        } else {
-            content
-                .background(.ultraThinMaterial, in: Circle())
-                .overlay {
-                    GlassEdgeBorder()
-                }
-        }
-    }
-}
-
-// MARK: - Glass Edge Border
-
-struct GlassEdgeBorder: View {
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Circle()
-            .strokeBorder(
-                AngularGradient(
-                    gradient: Gradient(colors: gradientColors),
-                    center: .center,
-                    startAngle: .degrees(-90),
-                    endAngle: .degrees(270)
-                ),
-                lineWidth: 1.0
-            )
-            .opacity(borderOpacity)
-    }
-
-    private var gradientColors: [Color] {
-        if colorScheme == .dark {
-            // Brighter gradient for dark mode - more visible
-            return [
-                Color.white.opacity(0.5),
-                Color.white.opacity(0.15),
-                Color.white.opacity(0.05),
-                Color.white.opacity(0.15),
-                Color.white.opacity(0.5)
-            ]
-        } else {
-            // Subtle gradient for light mode
-            return [
-                Color.white.opacity(0.9),
-                Color.white.opacity(0.3),
-                Color.black.opacity(0.05),
-                Color.white.opacity(0.3),
-                Color.white.opacity(0.9)
-            ]
-        }
-    }
-
-    private var borderOpacity: Double {
-        colorScheme == .dark ? 0.8 : 0.6
+    private func elapsed(at date: Date) -> String {
+        let seconds = Int(date.timeIntervalSince(readout.startedAt ?? date))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }

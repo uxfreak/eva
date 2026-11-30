@@ -17,7 +17,7 @@ func encodeGeminiLiveCommand(
     let payload: [String: Any]
 
     switch command {
-    case .setup(let mode):
+    case .setup(let mode, let languageCodes):
         payload = [
             "setup": [
                 "model": "models/gemini-3.5-transcribe-live",
@@ -30,7 +30,7 @@ func encodeGeminiLiveCommand(
                     ],
                 ],
                 "inputAudioTranscription": [
-                    "languageCodes": [],
+                    "languageCodes": languageCodes,
                     "mode": mode.liveAPIValue,
                 ],
             ],

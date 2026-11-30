@@ -54,7 +54,7 @@ struct GeminiLiveSmoke {
             session.invalidateAndCancel()
         }
 
-        try await webSocket.send(text: encodeGeminiLiveCommand(.setup(mode: mode)))
+        try await webSocket.send(text: encodeGeminiLiveCommand(.setup(mode: mode, languageCodes: environment["SMOKE_LANGUAGE"].map { [$0] } ?? [])))
         while true {
             let data = try await webSocket.receive()
             let event = try parseGeminiLiveServerEvent(data)
@@ -100,8 +100,8 @@ struct GeminiLiveSmoke {
                 return
             case .failure(let reason):
                 throw GeminiLiveTranscriptionError.connectionFailed(reason)
-            case .interimTranscript:
-                emitGeminiLiveSmokeDiagnostic("Received interim transcription")
+            case .interimTranscript(let text):
+                emitGeminiLiveSmokeDiagnostic("Received interim transcription: \(text)")
                 continue
             case .turnComplete:
                 emitGeminiLiveSmokeDiagnostic("Received turnComplete without final transcription")

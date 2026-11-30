@@ -26,6 +26,13 @@ extension GeminiLiveTranscriber {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
                 lastInterimTranscript = trimmed
+                // Interim events may repeat the whole text or carry the next words only.
+                if trimmed.hasPrefix(liveInterimText) || liveInterimText.isEmpty {
+                    liveInterimText = trimmed
+                } else if !liveInterimText.hasSuffix(trimmed) {
+                    liveInterimText += " " + trimmed
+                }
+                onInterim?(liveInterimText)
             }
 
         case .finalTranscript(let text):

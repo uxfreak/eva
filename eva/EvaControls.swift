@@ -7,6 +7,7 @@
 //  INVARIANTS: Keys are real Buttons (keyboard and VoiceOver work); LED state is also spoken.
 //
 
+import KeyboardShortcuts
 import SwiftUI
 
 // MARK: - LED
@@ -85,20 +86,22 @@ struct EvaKeyStyle: ButtonStyle {
                         .strokeBorder(Color.white.opacity(0.4), lineWidth: 0.75)
                 )
                 .padding(EdgeInsets(top: 2 + drop, leading: 2, bottom: depth, trailing: 2))
-            HStack(alignment: .top, spacing: 6) {
-                configuration.label
-                    .font(Instrument.mono(10.5, down ? .semibold : .medium))
-                    .foregroundStyle(labelColor)
-                    .textCase(.lowercase)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if let led {
-                    EvaLED(state: kind == .primary && led != .off ? .light : led, size: 5)
-                        .padding(.top, 2)
-                }
+            // The legend is printed top-left; the LED sits in the corner over the face, as in the design.
+            configuration.label
+                .font(Instrument.mono(10.5, down ? .semibold : .medium))
+                .foregroundStyle(labelColor)
+                .textCase(.lowercase)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .padding(.top, 7 + drop)
+                .padding(.leading, 9)
+                .padding(.trailing, led == nil ? 9 : 14)
+            if let led {
+                EvaLED(state: kind == .primary && led != .off ? .light : led, size: 5)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.top, 9 + drop)
+                    .padding(.trailing, 7)
             }
-            .padding(.top, 7 + drop)
-            .padding(.horizontal, 9)
         }
         .frame(minWidth: minWidth, minHeight: height, maxHeight: height, alignment: .topLeading)
         .contentShape(Rectangle())
@@ -297,4 +300,17 @@ struct EvaWordmark: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("eva")
     }
+}
+
+/// A shortcut spelled out for a legend: `ctrl opt v` (Geist Mono has no modifier glyphs).
+func shortcutLegend(_ name: KeyboardShortcuts.Name) -> String? {
+    guard let shortcut = KeyboardShortcuts.getShortcut(for: name) else { return nil }
+    var parts: [String] = []
+    if shortcut.modifiers.contains(.control) { parts.append("ctrl") }
+    if shortcut.modifiers.contains(.option) { parts.append("opt") }
+    if shortcut.modifiers.contains(.shift) { parts.append("shift") }
+    if shortcut.modifiers.contains(.command) { parts.append("cmd") }
+    let key = "\(shortcut)".filter { !"\u{2303}\u{2325}\u{21E7}\u{2318}".contains($0) }.lowercased()
+    parts.append(key == " " ? "space" : key)
+    return parts.joined(separator: " ")
 }

@@ -80,7 +80,7 @@ struct HistoryView: View {
         .padding(.bottom, 22)
     }
 
-    private var pasteLastShortcut: String { "ctrl opt v" }
+    private var pasteLastShortcut: String { shortcutLegend(.pasteLast) ?? "ctrl opt v" }
 
     private var visible: [HistoryEntry] {
         history.entries.filter { entry in

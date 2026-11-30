@@ -21,7 +21,7 @@ struct GeminiLiveTokenResponse: Decodable, Sendable {
 }
 
 enum GeminiLiveClientCommand: Sendable {
-    case setup(mode: GeminiTranscriptionMode)
+    case setup(mode: GeminiTranscriptionMode, languageCodes: [String] = [])
     case activityStart
     case audio(Data)
     case activityEnd

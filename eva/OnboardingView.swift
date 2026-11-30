@@ -2,16 +2,14 @@
 //  OnboardingView.swift
 //  eva
 //
-//  First-time setup wizard
-//  Design: Johnny Ive meets Dieter Rams - "Less, but better"
+//  PURPOSE: Setup in three steps (spec §5.3): welcome, two switches (microphone, accessibility),
+//           try it. Design: Eva-Identity.facet › Instrument › onboarding.
+//  NOTE: The try-it field is a real text field in Eva's window, so the first dictation pastes into it.
 //
 
-import SwiftUI
-import AVFoundation
 import AppKit
-import KeyboardShortcuts
-
-// MARK: - Onboarding Steps
+import Combine
+import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable {
     case welcome = 0
@@ -19,571 +17,291 @@ enum OnboardingStep: Int, CaseIterable {
     case ready = 2
 }
 
-// MARK: - Main Onboarding View
-
 struct OnboardingView: View {
     @ObservedObject private var permissions = PermissionManager.shared
     @Binding var isOnboardingComplete: Bool
-    @EvaState private var currentStep: OnboardingStep = .welcome
-    @EvaState private var stepTransition: Bool = false
+    @EvaState private var step: OnboardingStep = .welcome
 
     var body: some View {
-        ZStack {
-            // Deep background
-            EvaColors.inkBlack
-                .ignoresSafeArea()
-
-            // Subtle gradient overlay
-            LinearGradient(
-                colors: [
-                    EvaColors.midnightViolet.opacity(0.8),
-                    EvaColors.inkBlack
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 0) {
-                // Minimal step indicator
-                MinimalStepIndicator(currentStep: currentStep)
-                    .padding(.top, 40)
-
-                // Content
-                Group {
-                    switch currentStep {
-                    case .welcome:
-                        WelcomeStep(onContinue: { advanceTo(.permissions) })
-                    case .permissions:
-                        PermissionsStep(permissions: permissions, onContinue: { advanceTo(.ready) })
-                    case .ready:
-                        ReadyStep(onComplete: {
-                            permissions.completeOnboarding()
-                            isOnboardingComplete = true
-                        })
+        VStack(alignment: .leading, spacing: 0) {
+            stepper
+            Group {
+                switch step {
+                case .welcome: WelcomeStep { go(.permissions) }
+                case .permissions: PermissionsStep(permissions: permissions) { go(.ready) }
+                case .ready:
+                    ReadyStep {
+                        permissions.completeOnboarding()
+                        isOnboardingComplete = true
                     }
                 }
-                .opacity(stepTransition ? 0 : 1)
             }
+            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(x: 24)), removal: .opacity.combined(with: .offset(x: -24))))
+            .id(step)
         }
-        .frame(width: 420, height: 560)
-        .task {
-            await permissions.refresh()
-        }
+        .padding(.horizontal, 36)
+        .padding(.bottom, 30)
+        .task { await permissions.refresh() }
     }
 
-    private func advanceTo(_ step: OnboardingStep) {
-        withAnimation(.easeOut(duration: 0.15)) {
-            stepTransition = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            currentStep = step
-            withAnimation(.easeIn(duration: 0.2)) {
-                stepTransition = false
+    private var stepper: some View {
+        HStack(spacing: 6) {
+            EvaLegend(String(format: "%02d", step.rawValue + 1), color: Instrument.ink)
+            EvaLegend("/ 03", color: Instrument.faint)
+            Spacer()
+            HStack(spacing: 4) {
+                ForEach(OnboardingStep.allCases, id: \.self) { item in
+                    Capsule().fill(item == step ? Instrument.signal : Color(hex: 0xC8C3BA))
+                        .frame(width: item == step ? 16 : 6, height: 4)
+                }
             }
+            .animation(.spring(response: 0.3, dampingFraction: 0.75), value: step)
         }
+        .padding(.bottom, 22)
+    }
+
+    private func go(_ next: OnboardingStep) {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) { step = next }
     }
 }
 
-// MARK: - Minimal Step Indicator
+// MARK: - The big key
 
-struct MinimalStepIndicator: View {
-    let currentStep: OnboardingStep
+/// The signal keycap from the icon, drawn live: it presses while fn is held and its LED lights.
+struct BigKeycap: View {
+    var legend: String
+    var pressed: Bool
+    var size: CGFloat = 200
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(OnboardingStep.allCases, id: \.self) { step in
-                Circle()
-                    .fill(step.rawValue <= currentStep.rawValue
-                          ? EvaColors.royalGold
-                          : EvaColors.ashGrey.opacity(0.3))
-                    .frame(width: 6, height: 6)
-            }
+        let s = size / 580
+        let drop: CGFloat = pressed ? 14 * s : 0
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 128 * s, style: .continuous)
+                .fill(LinearGradient(colors: [Color(hex: 0xEE551C), Color(hex: 0xB0370A)], startPoint: .top, endPoint: .bottom))
+                .frame(width: 580 * s, height: 590 * s - drop)
+                .offset(y: drop)
+                .shadow(color: Color(hex: 0x4A1A06).opacity(pressed ? 0.3 : 0.44), radius: (pressed ? 30 : 46) * s, y: (pressed ? 18 : 44) * s)
+                .shadow(color: .black.opacity(0.22), radius: 6 * s, y: 8 * s)
+            RoundedRectangle(cornerRadius: 100 * s, style: .continuous)
+                .fill(LinearGradient(colors: [Color(hex: 0xFF9160), Color(hex: 0xFF5F24)], startPoint: .top, endPoint: .bottom))
+                .overlay(RoundedRectangle(cornerRadius: 100 * s, style: .continuous).strokeBorder(Color(hex: 0xFFD2B8).opacity(0.4), lineWidth: 4 * s))
+                .overlay(
+                    Ellipse()
+                        .fill(RadialGradient(colors: [.white.opacity(0.19), .clear], center: .center, startRadius: 0, endRadius: 220 * s))
+                        .frame(width: 440 * s, height: 330 * s)
+                        .offset(y: -50 * s)
+                )
+                .frame(width: 500 * s, height: 480 * s)
+                .offset(x: 40 * s, y: 20 * s + drop)
+            Text(legend)
+                .font(Instrument.sans(84 * s, .semibold))
+                .foregroundStyle(Color(hex: 0xFFF5EE))
+                .offset(x: 84 * s, y: 50 * s + drop)
+            Circle()
+                .fill(pressed ? Color(hex: 0xFFF8E2) : Color(hex: 0xA1380F))
+                .frame(width: 40 * s, height: 40 * s)
+                .shadow(color: pressed ? Color(hex: 0xFFE6A0) : .clear, radius: 22 * s)
+                .offset(x: 460 * s, y: 60 * s + drop)
         }
+        .frame(width: 580 * s, height: 590 * s, alignment: .topLeading)
+        .animation(pressed ? .easeOut(duration: 0.11) : .spring(response: 0.26, dampingFraction: 0.55), value: pressed)
+        .accessibilityHidden(true)
     }
 }
 
-// MARK: - Step 1: Welcome
+private func heading(_ text: String) -> some View {
+    Text(text)
+        .font(Instrument.sans(30, .semibold))
+        .tracking(-0.6)
+        .foregroundStyle(Instrument.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+}
+
+private func bodyText(_ text: String) -> some View {
+    Text(text)
+        .font(Instrument.sans(14))
+        .lineSpacing(3)
+        .foregroundStyle(Color(hex: 0x4B4842))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+}
+
+// MARK: - 01 Welcome
 
 struct WelcomeStep: View {
-    let onContinue: () -> Void
-    @EvaState private var logoScale: CGFloat = 0.8
-    @EvaState private var logoOpacity: CGFloat = 0
-    @EvaState private var textOpacity: CGFloat = 0
-    @EvaState private var buttonOpacity: CGFloat = 0
+    var onContinue: () -> Void
+    @ObservedObject private var readout = DictationReadout.shared
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            // Logo - minimal, confident
+        VStack(alignment: .leading, spacing: 0) {
             ZStack {
-                // Soft glow
-                Circle()
-                    .fill(EvaColors.royalGold.opacity(0.08))
-                    .frame(width: 140, height: 140)
-                    .blur(radius: 30)
-
-                // Logo container
-                Circle()
-                    .fill(EvaColors.midnightViolet)
-                    .frame(width: 88, height: 88)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(EvaColors.royalGold.opacity(0.2), lineWidth: 1)
-                    )
-                    .overlay(
-                        EvaLogoShape()
-                            .fill(EvaColors.royalGold)
-                            .frame(width: 48, height: 48)
-                    )
+                EvaGrille()
+                BigKeycap(legend: "fn", pressed: readout.state == .listening, size: 190)
+                    .padding(.top, 18)
             }
-            .scaleEffect(logoScale)
-            .opacity(logoOpacity)
-            .padding(.bottom, 48)
-
-            // Title - typography as hero
-            VStack(spacing: 8) {
-                Text("Voice to Text")
-                    .font(.system(size: 32, weight: .semibold, design: .rounded))
-                    .foregroundColor(EvaColors.honeydew)
-
-                Text("Instantly")
-                    .font(.system(size: 32, weight: .light, design: .rounded))
-                    .foregroundColor(EvaColors.royalGold)
-            }
-            .opacity(textOpacity)
-            .padding(.bottom, 16)
-
-            // Single line value prop
-            Text("Private. Offline. Just works.")
-                .font(.system(size: 14, weight: .regular))
-                .foregroundColor(EvaColors.ashGrey)
-                .opacity(textOpacity)
-
+            .frame(height: 230)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            heading("hold fn. speak. let go.").padding(.top, 24)
+            bodyText("Eva types what you say wherever your cursor is, in any app. The microphone is only on while fn is down.")
+                .padding(.top, 10)
             Spacer()
-            Spacer()
-
-            // Button - understated elegance
-            Button(action: onContinue) {
-                Text("Continue")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(EvaColors.midnightViolet)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(EvaColors.royalGold)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(ScaleButtonStyle())
-            .opacity(buttonOpacity)
-            .padding(.horizontal, 48)
-            .padding(.bottom, 48)
-        }
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.6).delay(0.1)) {
-                logoScale = 1.0
-                logoOpacity = 1
-            }
-            withAnimation(.easeOut(duration: 0.5).delay(0.3)) {
-                textOpacity = 1
-            }
-            withAnimation(.easeOut(duration: 0.4).delay(0.5)) {
-                buttonOpacity = 1
+            HStack {
+                EvaLegend("about 1 minute to set up", color: Instrument.faint)
+                Spacer()
+                EvaKey(label: "get started", kind: .primary, led: .light, width: 132, height: 46, action: onContinue)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }
 }
 
-// MARK: - Step 2: Permissions
+// MARK: - 02 Permissions
 
 struct PermissionsStep: View {
     @ObservedObject var permissions: PermissionManager
-    let onContinue: () -> Void
-    @EvaState private var contentOpacity: CGFloat = 0
+    var onContinue: () -> Void
+    private let poll = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
-    private var allGranted: Bool {
-        permissions.microphoneStatus == .granted && permissions.accessibilityStatus == .granted
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            // Header
-            VStack(spacing: 12) {
-                Text("Two permissions")
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    .foregroundColor(EvaColors.honeydew)
-
-                Text("Eva needs these to work")
-                    .font(.system(size: 14, weight: .regular))
-                    .foregroundColor(EvaColors.ashGrey)
-            }
-            .padding(.bottom, 40)
-
-            // Permission rows - clean, minimal
-            VStack(spacing: 16) {
-                PermissionRow(
-                    icon: "mic.fill",
-                    title: "Microphone",
-                    subtitle: "To hear your voice",
-                    isGranted: permissions.microphoneStatus == .granted,
-                    isChecking: permissions.isCheckingPermissions && permissions.microphoneStatus == .unknown,
-                    action: {
-                        Task { await permissions.requestMicrophone() }
-                    }
-                )
-
-                PermissionRow(
-                    icon: "keyboard",
-                    title: "Accessibility",
-                    subtitle: "To type for you",
-                    isGranted: permissions.accessibilityStatus == .granted,
-                    isChecking: permissions.isCheckingPermissions && permissions.accessibilityStatus == .unknown,
-                    action: permissions.requestAccessibility
-                )
-            }
-            .padding(.horizontal, 40)
-
-            Spacer()
-            Spacer()
-
-            // Continue
-            VStack(spacing: 16) {
-                Button(action: {
-                    Task {
-                        await permissions.refresh()
-                        if allGranted { onContinue() }
-                    }
-                }) {
-                    HStack(spacing: 8) {
-                        if permissions.isCheckingPermissions {
-                            ProgressView()
-                                .scaleEffect(0.7)
-                                .frame(width: 16, height: 16)
-                                .tint(allGranted ? EvaColors.midnightViolet : EvaColors.honeydew)
-                        }
-                        Text(allGranted ? "Continue" : "Check status")
-                            .font(.system(size: 15, weight: .medium))
-                    }
-                    .foregroundColor(allGranted ? EvaColors.midnightViolet : EvaColors.honeydew)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(allGranted ? EvaColors.royalGold : EvaColors.ashGrey.opacity(0.2))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(ScaleButtonStyle())
-
-                if !allGranted {
-                    Button("Skip for now") {
-                        onContinue()
-                    }
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundColor(EvaColors.ashGrey.opacity(0.6))
-                }
-            }
-            .padding(.horizontal, 48)
-            .padding(.bottom, 48)
-        }
-        .opacity(contentOpacity)
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.4)) {
-                contentOpacity = 1
-            }
-        }
-    }
-}
-
-// MARK: - Permission Row
-
-struct PermissionRow: View {
-    let icon: String
-    let title: String
-    let subtitle: String
-    let isGranted: Bool
-    let isChecking: Bool
-    let action: () -> Void
+    private var micOn: Bool { permissions.microphoneStatus == .granted }
+    private var accessOn: Bool { permissions.accessibilityStatus == .granted }
 
     var body: some View {
-        HStack(spacing: 16) {
-            // Icon
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(isGranted ? EvaColors.royalGold.opacity(0.15) : EvaColors.ashGrey.opacity(0.1))
-                    .frame(width: 44, height: 44)
-
-                if isChecking {
-                    ProgressView()
-                        .scaleEffect(0.6)
-                        .tint(EvaColors.ashGrey)
+        VStack(alignment: .leading, spacing: 0) {
+            heading("two switches to turn on")
+            bodyText("Eva needs to hear you, and to type for you. Press each key; macOS asks once.").padding(.top, 10)
+            VStack(spacing: 0) {
+                row(1, "Microphone", "Hears you only while fn is held", on: micOn) {
+                    Task { await permissions.requestMicrophone() }
+                }
+                Rectangle().fill(Instrument.rule).frame(height: 1)
+                row(2, "Accessibility", "Types the words where your cursor is. Opens System Settings: turn Eva on there.", on: accessOn) {
+                    permissions.requestAccessibility()
+                }
+            }
+            .padding(.top, 20)
+            EvaReadout {
+                HStack(spacing: 7) {
+                    EvaLED(state: micOn ? .ready : .off)
+                    ReadoutText("mic")
+                    ReadoutText(micOn ? "on" : "off", muted: true)
+                    Spacer().frame(width: 18)
+                    EvaLED(state: accessOn ? .ready : .off)
+                    ReadoutText("access")
+                    ReadoutText(accessOn ? "on" : "off", muted: true)
+                }
+            }
+            .padding(.top, 16)
+            Spacer()
+            HStack {
+                if micOn && accessOn {
+                    EvaLegend("all set")
                 } else {
-                    Image(systemName: isGranted ? "checkmark" : icon)
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundColor(isGranted ? EvaColors.royalGold : EvaColors.ashGrey)
+                    Button(action: onContinue) { EvaLegend("skip for now") }.buttonStyle(.plain)
                 }
-            }
-
-            // Text
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(EvaColors.honeydew)
-                Text(subtitle)
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundColor(EvaColors.ashGrey)
-            }
-
-            Spacer()
-
-            // Action
-            if isGranted {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22))
-                    .foregroundColor(EvaColors.royalGold)
-            } else if !isChecking {
-                Button(action: action) {
-                    Text("Enable")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(EvaColors.midnightViolet)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(EvaColors.royalGold)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(ScaleButtonStyle())
+                Spacer()
+                EvaKey(label: "continue", kind: micOn && accessOn ? .primary : .plain, led: micOn && accessOn ? .light : .off,
+                       width: 120, height: 46, action: onContinue)
+                    .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(16)
-        .background(EvaColors.midnightViolet.opacity(0.5))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(
-                    isGranted ? EvaColors.royalGold.opacity(0.3) : Color.white.opacity(0.06),
-                    lineWidth: 1
-                )
-        )
+        .onReceive(poll) { _ in Task { await permissions.refresh() } }
+    }
+
+    private func row(_ number: Int, _ title: String, _ note: String, on: Bool, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 14) {
+            EvaLegend(String(format: "%02d", number), color: Instrument.faint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Instrument.sans(15, .semibold)).foregroundStyle(Instrument.ink)
+                Text(note).font(Instrument.sans(12)).foregroundStyle(Instrument.mute).fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            EvaKey(label: on ? "allowed" : "allow", led: on ? .listening : .off, latched: on, width: 92, height: 44, action: action)
+                .disabled(on)
+        }
+        .padding(.vertical, 14)
     }
 }
 
-// MARK: - Step 3: Ready
+// MARK: - 03 Try it
 
 struct ReadyStep: View {
-    let onComplete: () -> Void
+    var onComplete: () -> Void
+    @ObservedObject private var readout = DictationReadout.shared
     @ObservedObject private var hotKeyManager = HotKeyManager.shared
-    @EvaState private var showSettings = false
-    @EvaState private var keyPressed = false
-    @EvaState private var contentOpacity: CGFloat = 0
-    @EvaState private var keyScale: CGFloat = 0.9
+    @EvaState private var tried = ""
+    @EvaState private var language: TranscriptionLanguage = .auto
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            // The hero: Fn key visualization
-            VStack(spacing: 32) {
-                // Key cap - premium, tactile feel
-                KeyCapView(label: "Fn", isPressed: keyPressed)
-                    .scaleEffect(keyScale)
-                    .onAppear {
-                        withAnimation(.spring(response: 0.5, dampingFraction: 0.7).delay(0.2)) {
-                            keyScale = 1.0
-                        }
-                        // Animate key press demo
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                            animateKeyPress()
-                        }
-                    }
-
-                // Instruction - single memorable phrase
-                VStack(spacing: 8) {
-                    Text("Hold to talk")
-                        .font(.system(size: 24, weight: .semibold, design: .rounded))
-                        .foregroundColor(EvaColors.honeydew)
-
-                    Text("Release to transcribe")
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundColor(EvaColors.ashGrey)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                BigKeycap(legend: "fn", pressed: readout.state == .listening, size: 150)
+                    .frame(width: 160, height: 160)
+                VStack(alignment: .leading, spacing: 8) {
+                    heading("hold fn to talk")
+                    bodyText("Say a sentence, then let go. It lands below.")
                 }
             }
-
-            Spacer()
-
-            // Settings - progressive disclosure
-            VStack(spacing: 16) {
-                // Toggle for settings
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showSettings.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text("Prefer a keyboard shortcut?")
-                            .font(.system(size: 12, weight: .regular))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .medium))
-                            .rotationEffect(.degrees(showSettings ? 180 : 0))
-                    }
-                    .foregroundColor(EvaColors.ashGrey.opacity(0.7))
-                }
-                .buttonStyle(.plain)
-
-                if showSettings {
-                    SettingsCard(hotKeyManager: hotKeyManager)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-            }
-            .padding(.horizontal, 48)
-            .padding(.bottom, 24)
-
-            // Final CTA
-            Button(action: onComplete) {
-                Text("Start using Eva")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(EvaColors.midnightViolet)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(EvaColors.royalGold)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(ScaleButtonStyle())
-            .padding(.horizontal, 48)
-            .padding(.bottom, 48)
-        }
-        .opacity(contentOpacity)
-        .onAppear {
-            withAnimation(.easeOut(duration: 0.4)) {
-                contentOpacity = 1
-            }
-        }
-    }
-
-    private func animateKeyPress() {
-        withAnimation(.easeInOut(duration: 0.1)) {
-            keyPressed = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            withAnimation(.easeInOut(duration: 0.1)) {
-                keyPressed = false
-            }
-        }
-    }
-}
-
-// MARK: - Key Cap View (Premium visualization)
-
-struct KeyCapView: View {
-    let label: String
-    var isPressed: Bool = false
-
-    var body: some View {
-        ZStack {
-            // Shadow/depth layer
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.black.opacity(0.5))
-                .frame(width: 72, height: 72)
-                .offset(y: isPressed ? 1 : 4)
-
-            // Key base
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            EvaColors.royalGold,
-                            EvaColors.royalGold.opacity(0.85)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .frame(width: 72, height: 72)
-                .offset(y: isPressed ? 2 : 0)
-
-            // Key top surface
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            EvaColors.royalGold.opacity(1.0),
-                            EvaColors.royalGold.opacity(0.9)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 66, height: 66)
-                .overlay(
-                    // Subtle highlight
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.4), Color.white.opacity(0.1)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                )
-                .offset(y: isPressed ? 2 : 0)
-
-            // Label
-            Text(label)
-                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .foregroundColor(EvaColors.midnightViolet)
-                .offset(y: isPressed ? 2 : 0)
-        }
-        .animation(.easeInOut(duration: 0.08), value: isPressed)
-    }
-}
-
-// MARK: - Settings Card
-
-struct SettingsCard: View {
-    @ObservedObject var hotKeyManager: HotKeyManager
-
-    var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("Push to talk")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(EvaColors.honeydew)
-                Spacer()
-                Toggle("", isOn: $hotKeyManager.usePushToTalk)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-            }
-
-            if !hotKeyManager.usePushToTalk {
-                Divider()
-                    .background(Color.white.opacity(0.1))
-
-                HStack {
-                    Text("Shortcut")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(EvaColors.ashGrey)
+            EvaReadout(padding: EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14)) {
+                HStack(spacing: 7) {
+                    EvaLED(state: statusLED)
+                    ReadoutText(statusText, muted: true, size: 11)
                     Spacer()
-                    KeyboardShortcuts.Recorder(for: .toggleRecording)
-                        .controlSize(.small)
+                    if readout.state == .listening { EvaMeter(level: Double(min(1, readout.level * 1.6))) }
+                }
+                TextField("", text: $tried, prompt: Text("\u{2014}").foregroundColor(Color(hex: 0x5C5A55)), axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(Instrument.sans(16))
+                    .foregroundStyle(Color(hex: 0xF4F1EA))
+                    .lineLimit(1...3)
+                    .focused($fieldFocused)
+            }
+            .padding(.top, 14)
+            VStack(alignment: .leading, spacing: 8) {
+                GroupHeading(number: 1, title: "language", note: "what you speak")
+                EvaKeyGroup(options: TranscriptionLanguage.quick.map { ($0, $0.name) },
+                            selection: Binding(get: { language }, set: { language = $0; $0.save() }), keyWidth: 78, height: 38)
+            }
+            .padding(.top, 18)
+            VStack(alignment: .leading, spacing: 8) {
+                GroupHeading(number: 2, title: "keys")
+                HStack(spacing: 8) {
+                    EvaSwitchKey(label: "hold fn", isOn: $hotKeyManager.usePushToTalk, width: 96)
+                    EvaLegend(hotKeyManager.usePushToTalk ? "or turn off to use opt space as a toggle" : "opt space starts and stops",
+                              color: Instrument.faint)
                 }
             }
+            .padding(.top, 14)
+            Spacer()
+            HStack {
+                Spacer()
+                EvaKey(label: "start using eva", kind: .primary, led: .light, width: 150, height: 46, action: onComplete)
+            }
         }
-        .padding(16)
-        .background(EvaColors.midnightViolet.opacity(0.6))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.06), lineWidth: 1)
-        )
+        .onAppear {
+            language = TranscriptionLanguage.load()
+            fieldFocused = true
+        }
     }
-}
 
-// MARK: - Scale Button Style
+    private var statusLED: LEDState {
+        switch readout.state {
+        case .listening: .listening
+        case .writing: .writing
+        case .pasted, .copied: .ready
+        default: tried.isEmpty ? .off : .ready
+        }
+    }
 
-struct ScaleButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .animation(.easeInOut(duration: 0.1), value: configuration.isPressed)
+    private var statusText: String {
+        switch readout.state {
+        case .listening: "listening"
+        case .writing: "writing"
+        case .pasted(let seconds): String(format: "pasted \u{00B7} %.1f s", seconds)
+        case .failed: "didn\u{2019}t go through"
+        case .nothingHeard: "nothing heard"
+        default: tried.isEmpty ? "waiting for fn" : "pasted"
+        }
     }
 }

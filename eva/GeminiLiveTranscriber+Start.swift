@@ -17,15 +17,16 @@ import Foundation
 extension GeminiLiveTranscriber {
     func startStreaming(
         inputFormat: AVAudioFormat,
-        mode: GeminiTranscriptionMode
+        mode: GeminiTranscriptionMode,
+        languageCode: String = ""
     ) async throws {
-        try await prepare(mode: mode)
+        try await prepare(mode: mode, languageCode: languageCode)
         try Task.checkCancellation()
         try await begin(inputFormat: inputFormat)
     }
 
     /// Token, socket and setup; leaves the session open and silent in `.ready`.
-    func prepare(mode: GeminiTranscriptionMode) async throws {
+    func prepare(mode: GeminiTranscriptionMode, languageCode: String = "") async throws {
         if state != .idle {
             cancel()
         }
@@ -76,7 +77,8 @@ extension GeminiLiveTranscriber {
             receiveTask = Task { [weak self] in
                 await self?.receiveMessages(from: webSocket)
             }
-            let setup = try encodeGeminiLiveCommand(.setup(mode: mode))
+            let setup = try encodeGeminiLiveCommand(.setup(mode: mode, languageCodes: languageCode.isEmpty ? [] : [languageCode]))
+            preparedLanguage = languageCode
             try await webSocket.send(text: setup)
             try await awaitSetup()
             try Task.checkCancellation()
@@ -98,6 +100,7 @@ extension GeminiLiveTranscriber {
             throw GeminiLiveTranscriptionError.cancelled
         }
         lastInterimTranscript = ""
+        liveInterimText = ""
         finalTranscript = ""
         audioChunkCount = 0
         audioBytesSent = 0
