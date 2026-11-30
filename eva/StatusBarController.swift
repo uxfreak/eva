@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Monitors outside clicks to dismiss the popover.
@@ -31,6 +32,7 @@ final class StatusBarController {
     private let statusItem: NSStatusItem
     private let popover: NSPopover
     private var eventMonitor: EventMonitor?
+    private var readoutCancellable: AnyCancellable?
 
     /// Expose the status item button for positioning other UI elements
     var statusItemButton: NSStatusBarButton? {
@@ -68,6 +70,7 @@ final class StatusBarController {
         }
         eventMonitor = monitor
         monitor.start()
+        observeReadout()
     }
 
     @objc func togglePopover(_ sender: Any?) {
@@ -95,16 +98,42 @@ final class StatusBarController {
 
     // MARK: - Icon Creation
 
-    private func createMenuBarIcon() -> NSImage {
-        let size: CGFloat = 22
-        let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
-            let swiftUIPath = EvaLogoShape().path(in: rect)
-            let bezierPath = NSBezierPath(cgPath: swiftUIPath.cgPath)
-            NSColor.labelColor.setFill()
-            bezierPath.fill()
+    /// The menu-bar glyph (spec §4): a key outline with its LED. Idle is a template image;
+    /// listening and writing light the LED in colour, so those images are not templates.
+    static func menuBarGlyph(led: LEDState) -> NSImage {
+        let size: CGFloat = 18
+        let ledColor: NSColor? = switch led {
+        case .listening: NSColor(srgbRed: 1, green: 0.373, blue: 0.141, alpha: 1)
+        case .writing, .attention: NSColor(srgbRed: 1, green: 0.71, blue: 0.278, alpha: 1)
+        default: nil
+        }
+        let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { _ in
+            let outline = NSBezierPath(roundedRect: NSRect(x: 1.8, y: 2.8, width: size - 3.6, height: size - 5.1),
+                                       xRadius: 4.5, yRadius: 4.5)
+            outline.lineWidth = 1.6
+            (ledColor == nil ? NSColor.black : NSColor.labelColor).setStroke()
+            outline.stroke()
+            let dot = NSBezierPath(ovalIn: NSRect(x: size - 8.2, y: 4.8, width: 3.6, height: 3.6))
+            (ledColor ?? NSColor.black).setFill()
+            dot.fill()
             return true
         }
-        image.isTemplate = true // Adapts to light/dark mode
+        image.isTemplate = ledColor == nil
+        image.accessibilityDescription = "Eva"
         return image
+    }
+
+    private func createMenuBarIcon() -> NSImage {
+        StatusBarController.menuBarGlyph(led: .off)
+    }
+
+    private func observeReadout() {
+        readoutCancellable = DictationReadout.shared.$state
+            .map(\.led)
+            .removeDuplicates()
+            .sink { [weak self] led in
+                let shown: LEDState = (led == .listening || led == .writing) ? led : .off
+                self?.statusItem.button?.image = StatusBarController.menuBarGlyph(led: shown)
+            }
     }
 }

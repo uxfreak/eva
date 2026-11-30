@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         logInfo("══════════════════════════════════════════")
 
         LaunchAtStartupRegistrationRepair.runIfNeeded()
+        Instrument.registerFonts()
 
         // Monitor thermal state changes
         thermalObserver = NotificationCenter.default.addObserver(

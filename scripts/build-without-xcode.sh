@@ -127,6 +127,8 @@ printf 'APPL????' > "$app/Contents/PkgInfo"
 iconset="$obj/AppIcon.iconset"; mkdir -p "$iconset"
 cp "$repo"/eva/Assets.xcassets/AppIcon.appiconset/icon_*.png "$iconset/"
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+mkdir -p "$app/Contents/Resources/Fonts"
+cp "$repo"/eva/Fonts/*.ttf "$app/Contents/Resources/Fonts/"
 
 echo "== sign (innermost first, hardened runtime, secure timestamp)"
 codesign --force --options runtime --timestamp \
