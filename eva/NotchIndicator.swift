@@ -26,7 +26,7 @@ final class NotchController: ObservableObject {
     private var currentSessionID = UUID()
     private var cancellables = Set<AnyCancellable>()
     private var hideWork: DispatchWorkItem?
-    private let panelWidth: CGFloat = 420
+    private let panelWidth: CGFloat = 480
     private let panelExtra: CGFloat = 80
 
     private init() {
@@ -165,7 +165,7 @@ struct NotchReadoutView: View {
     private var bodyWidth: CGFloat {
         guard controller.isShown else { return max(controller.notchWidth, 120) }
         let base: CGFloat = switch state {
-        case .listening: showsLive ? 340 : 250
+        case .listening: showsLive ? 420 : 250
         case .writing: 210
         case .pasted: 220
         case .nothingHeard: 230
@@ -190,12 +190,7 @@ struct NotchReadoutView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     line
                     if showsLive {
-                        Text(readout.liveText)
-                            .font(Instrument.sans(13))
-                            .foregroundStyle(Color(hex: 0xCFCAC0))
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        LiveTranscriptLine(text: readout.liveText)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }

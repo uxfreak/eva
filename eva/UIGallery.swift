@@ -37,13 +37,16 @@ enum UIGallery {
         for (name, state) in states {
             DictationReadout.shared.set(state)
             DictationReadout.shared.level = 0.5
-            save(NotchReadoutView(controller: .shared, readout: .shared).frame(width: 420, height: 112).background(Color(hex: 0xC9C1B4)),
+            save(NotchReadoutView(controller: .shared, readout: .shared).frame(width: 480, height: 112).background(Color(hex: 0xC9C1B4)),
                  "notch-\(name)", dir)
         }
         DictationReadout.shared.set(.listening)
         DictationReadout.shared.liveText = "so the review moves to thursday afternoon"
-        save(NotchReadoutView(controller: .shared, readout: .shared).frame(width: 420, height: 112).background(Color(hex: 0xC9C1B4)),
+        save(NotchReadoutView(controller: .shared, readout: .shared).frame(width: 480, height: 112).background(Color(hex: 0xC9C1B4)),
              "notch-live", dir)
+        DictationReadout.shared.liveText = "so the review moves to thursday afternoon because the morning is already packed with the design crit and two interviews"
+        save(NotchReadoutView(controller: .shared, readout: .shared).frame(width: 480, height: 112).background(Color(hex: 0xC9C1B4)),
+             "notch-live-long", dir)
         DictationReadout.shared.set(.idle)
     }
 
