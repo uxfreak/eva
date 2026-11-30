@@ -57,7 +57,8 @@ xcrun notarytool submit eva-N.zip --keychain-profile neat-canvas-notary --wait
 xcrun stapler staple app/eva.app
 osascript -e 'quit app "eva"'; rm -rf /Applications/eva.app; ditto app/eva.app /Applications/eva.app
 ```
-Builds 8 and 9 (30 Nov 2026) shipped this way: notarized, stapled, `spctl` accepted.
+Builds 8, 9 and 10 (30 Nov 2026) shipped this way: notarized, stapled, `spctl` accepted.
+UI: instrument identity, docs/identity-v2-spec.md (design: /Volumes/dabba/design/eva-identity/Eva-Identity.facet, page Instrument). `eva --render-ui DIR` renders every surface to PNG.
 Live start latency: `GeminiLiveTokenStore` keeps one token fetched ahead (20-minute open
 window; the default window closes within a minute), and after each Live dictation the
 coordinator keeps a set-up, silent standby session for `geminiLiveStandbyWindow` (30 s;

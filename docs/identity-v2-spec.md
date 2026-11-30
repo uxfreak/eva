@@ -1,6 +1,6 @@
 # Eva identity v2: the instrument
 
-Status: approved direction (30 Nov 2026), not yet built. Design source:
+Status: built in build 10 (30 Nov 2026), notarized. See §10 for what was verified and what is open. Design source:
 `/Volumes/dabba/design/eva-identity/Eva-Identity.facet`, page **Instrument** (generator `make6.py`,
 parts in `ui.py`, icon in `keycap.py`). Where this spec and the Facet page disagree, this spec wins
 and the page is updated to match.
@@ -175,3 +175,22 @@ committed on its own; a phase that changes what users see is installed as a buil
 ## 9. Open questions
 - Dark mode: the instrument is aluminium in both modes for now; a graphite faceplate is a later option.
 - Sounds: a soft mechanical click on press/release would suit the key; needs a recorded sample.
+
+## 10. Build 10 status (30 Nov 2026)
+Built: design system (Geist, keys, LEDs, readout, grille), keycap icon at every size, menu-bar glyph
+with LED states, panel, settings, history window, notch readout and follow-cursor chip, onboarding,
+history store, paste last (default ctrl opt v), retry of failed audio, copied state, language for
+Gemini Live and Codex, Codex route (recorded upload via ~/.codex/auth.json).
+
+Verified: offline suites pass; `eva --render-ui DIR` renders every surface for comparison with the
+Facet page; a real dictation (simulated fn, spoken by `say`) pasted into TextEdit, final in 0.34 s,
+readout went rec → writing, history recorded it. Gemini Live accepts `languageCodes: ["en"]`.
+
+Found: Gemini Live with manual VAD sends interim text only after activityEnd, so live words while
+speaking are not possible on that route. The readout already shows interim text whenever a route
+sends it before release; Codex streaming (docs/codex-reference/codex_stream.mjs, partials every
+~200 ms) is the route that would give live words. Not yet ported.
+
+Open: Codex streaming route; language for recorded Gemini (request field unverified) and on-device
+(SpeechAnalyzer locale is en_US); retry and copied states not yet exercised live; settings window
+recorder fields keep the system look.
