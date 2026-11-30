@@ -27,7 +27,8 @@ enum UIGallery {
         save(window(640, 720, "eva \u{00B7} history") { HistoryView() }, "history", dir)
         save(window(520, 640, "eva \u{00B7} setup") { onboarding(WelcomeStep(onContinue: noop)) }, "onboarding-1", dir)
         save(window(520, 640, "eva \u{00B7} setup") { onboarding(PermissionsStep(permissions: .shared, onContinue: noop)) }, "onboarding-2", dir)
-        save(window(520, 640, "eva \u{00B7} setup") { onboarding(ReadyStep(onComplete: noop)) }, "onboarding-3", dir)
+        save(window(520, 640, "eva \u{00B7} setup") { onboarding(EngineStep(onContinue: noop)) }, "onboarding-3", dir)
+        save(window(520, 640, "eva \u{00B7} setup") { onboarding(ReadyStep(onComplete: noop)) }, "onboarding-4", dir)
 
         let states: [(String, DictationReadout.State)] = [
             ("listening", .listening), ("writing", .writing), ("pasted", .pasted(seconds: 1.1)), ("nothing", .nothingHeard),

@@ -58,6 +58,7 @@ xcrun stapler staple app/eva.app
 osascript -e 'quit app "eva"'; rm -rf /Applications/eva.app; ditto app/eva.app /Applications/eva.app
 ```
 Builds 8, 9 and 10 (30 Nov 2026) shipped this way: notarized, stapled, `spctl` accepted.
+Release: `scripts/release.sh <build>` builds, notarizes, staples, installs, tags, pushes and publishes a GitHub release on uxfreak/eva (public) via ~/.local/bin/gh-account. Credentials for users: Gemini key pasted in Settings is kept in Eva's own Keychain item (GeminiKeyStore); GEMINI_API_KEY in the login environment wins. Codex/Claude sign-ins are read from their apps.
 UI: instrument identity, docs/identity-v2-spec.md (design: /Volumes/dabba/design/eva-identity/Eva-Identity.facet, page Instrument). `eva --render-ui DIR` renders every surface to PNG.
 Live start latency: `GeminiLiveTokenStore` keeps one token fetched ahead (20-minute open
 window; the default window closes within a minute), and after each Live dictation the

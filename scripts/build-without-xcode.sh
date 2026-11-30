@@ -3,7 +3,8 @@
 #
 #   scripts/build-without-xcode.sh [build-number]
 #
-# Output: /Volumes/dabba/Projects/eva-build/app/eva.app (signed, hardened runtime).
+# Output: $EVA_BUILD_DIR (default ../eva-build)/app/eva.app, signed with hardened runtime
+# (Developer ID when available, otherwise ad hoc).
 # Mirrors the Xcode Release target: same Swift settings, bundle ids, Info.plist
 # keys, entitlements and XPC helper layout. Compiles against the current SDK;
 # view state uses EvaState (see eva/EvaState.swift) because SwiftUI macro
@@ -13,11 +14,17 @@ set -euo pipefail
 repo="${0:A:h:h}"
 build_number="${1:-8}"
 marketing_version="1.0"
-work="/Volumes/dabba/Projects/eva-build"
+work="${EVA_BUILD_DIR:-${repo:h}/eva-build}"   # outside the repo by default
 ks_src="$work/KeyboardShortcuts/Sources/KeyboardShortcuts"
 ks_rev="1aef85578fdd4f9eaeeb8d53b7b4fc31bf08fe27"   # KeyboardShortcuts 2.4.0, as pinned in Package.resolved
 sdk="${EVA_SDK:-$(xcrun --show-sdk-path --sdk macosx)}"
 identity="${EVA_SIGN_IDENTITY:-Developer ID Application: Saurabh Suman (D82V4DU6T5)}"
+# Without that Developer ID in the keychain, sign ad hoc so anyone can build and run it locally.
+if [[ "$identity" != "-" ]] && ! security find-identity -v -p codesigning 2>/dev/null | grep -qF "$identity"; then
+  echo "Signing identity not found; signing ad hoc (set EVA_SIGN_IDENTITY to use your own)." >&2
+  identity="-"
+fi
+timestamp=(--timestamp); [[ "$identity" == "-" ]] && timestamp=()
 obj="$work/obj"; app="$work/app/eva.app"
 rm -rf "$obj" "$work/app"; mkdir -p "$obj/ks" "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/XPCServices"
 
@@ -131,9 +138,9 @@ mkdir -p "$app/Contents/Resources/Fonts"
 cp "$repo"/eva/Fonts/*.ttf "$app/Contents/Resources/Fonts/"
 
 echo "== sign (innermost first, hardened runtime, secure timestamp)"
-codesign --force --options runtime --timestamp \
+codesign --force --options runtime "${timestamp[@]}" \
   --entitlements "$repo/EvaHelper/EvaHelper.entitlements" --sign "$identity" "$xpc"
-codesign --force --options runtime --timestamp \
+codesign --force --options runtime "${timestamp[@]}" \
   --entitlements "$repo/eva/eva.entitlements" --sign "$identity" "$app"
 codesign --verify --strict --deep --verbose=1 "$app"
 echo "== entitlements"

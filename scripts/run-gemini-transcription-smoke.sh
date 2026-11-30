@@ -19,6 +19,7 @@ xcrun swiftc \
   "$project_root/eva/GeminiTranscriptionMode.swift" \
   "$project_root/eva/GeminiTranscriptionContracts.swift" \
   "$project_root/eva/LoadGeminiCredential.swift" \
+  "$project_root/eva/GeminiKeyStore.swift" \
   "$project_root/eva/MakeGeminiUploadStartRequest.swift" \
   "$project_root/eva/MakeGeminiUploadFinalizeRequest.swift" \
   "$project_root/eva/ParseGeminiUploadResponse.swift" \

@@ -12,6 +12,7 @@ import Foundation
 struct GeminiCredential: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     enum Source: Sendable {
         case environment
+        case keychain
     }
 
     let value: String

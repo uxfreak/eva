@@ -14,7 +14,8 @@ import SwiftUI
 enum OnboardingStep: Int, CaseIterable {
     case welcome = 0
     case permissions = 1
-    case ready = 2
+    case engine = 2
+    case ready = 3
 }
 
 struct OnboardingView: View {
@@ -28,7 +29,8 @@ struct OnboardingView: View {
             Group {
                 switch step {
                 case .welcome: WelcomeStep { go(.permissions) }
-                case .permissions: PermissionsStep(permissions: permissions) { go(.ready) }
+                case .permissions: PermissionsStep(permissions: permissions) { go(.engine) }
+                case .engine: EngineStep { go(.ready) }
                 case .ready:
                     ReadyStep {
                         permissions.completeOnboarding()
@@ -47,7 +49,7 @@ struct OnboardingView: View {
     private var stepper: some View {
         HStack(spacing: 6) {
             EvaLegend(String(format: "%02d", step.rawValue + 1), color: Instrument.ink)
-            EvaLegend("/ 03", color: Instrument.faint)
+            EvaLegend("/ 04", color: Instrument.faint)
             Spacer()
             HStack(spacing: 4) {
                 ForEach(OnboardingStep.allCases, id: \.self) { item in
@@ -223,7 +225,52 @@ struct PermissionsStep: View {
     }
 }
 
-// MARK: - 03 Try it
+// MARK: - 03 Engine
+
+struct EngineStep: View {
+    var onContinue: () -> Void
+    @ObservedObject private var gemini = GeminiTranscriber.shared
+    @ObservedObject private var anthropic = AnthropicTranscriber.shared
+    @EvaState private var choice: TranscriptionChoice = .geminiFast
+
+    private var ready: Bool {
+        switch choice {
+        case .geminiFast, .geminiRecorded: gemini.hasCredential
+        case .codex: CodexCredential.load() != nil
+        case .claude: anthropic.hasToken
+        case .onDevice: true
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            heading("how eva listens")
+            bodyText("Pick an engine. Eva finds Codex and Claude sign-ins on this Mac by itself; Gemini needs a free key.")
+                .padding(.top, 8)
+            VStack(spacing: 1) {
+                ForEach(TranscriptionChoice.allCases) { option in
+                    EngineChoiceRow(option: option, selected: choice == option, compact: true) {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { choice = option }
+                        option.save()
+                    }
+                }
+            }
+            .padding(.top, 14)
+            EngineSetup(choice: choice).padding(.horizontal, 10).padding(.top, 10)
+            Spacer()
+            HStack {
+                if !ready { Button(action: onContinue) { EvaLegend("set up later") }.buttonStyle(.plain) }
+                Spacer()
+                EvaKey(label: "continue", kind: ready ? .primary : .plain, led: ready ? .light : .off,
+                       width: 120, height: 46, action: onContinue)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .onAppear { choice = TranscriptionChoice.load() }
+    }
+}
+
+// MARK: - 04 Try it
 
 struct ReadyStep: View {
     var onComplete: () -> Void

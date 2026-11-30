@@ -26,6 +26,7 @@ xcrun swiftc \
   "$project_root/eva/GeminiTranscriptionContracts.swift" \
   "$project_root/eva/GeminiLiveContracts.swift" \
   "$project_root/eva/LoadGeminiCredential.swift" \
+  "$project_root/eva/GeminiKeyStore.swift" \
   "$project_root/eva/ParseGeminiAPIError.swift" \
   "$project_root/eva/ValidateGeminiHTTPResponse.swift" \
   "$project_root/eva/MakeGeminiLiveTokenRequest.swift" \

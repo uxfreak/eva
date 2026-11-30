@@ -134,7 +134,7 @@ struct ContentView: View {
         switch problem {
         case .microphone: Task { await permissions.requestMicrophone() }
         case .accessibility: permissions.requestAccessibility()
-        case .geminiKey: gemini.refreshCredential()
+        case .geminiKey: SettingsWindowController.shared.show()
         case .claudeSignIn: anthropic.refreshCredential(allowInteraction: true)
         case .codexSignIn: SettingsWindowController.shared.show()
         }

@@ -82,9 +82,16 @@ struct SettingsView: View {
 
                 group(2, "transcription") {
                     VStack(spacing: 2) {
-                        ForEach(TranscriptionChoice.allCases) { option in choiceRow(option) }
+                        ForEach(TranscriptionChoice.allCases) { option in
+                            EngineChoiceRow(option: option, selected: choice == option) {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { choice = option }
+                                option.save()
+                                if option == .geminiFast || option == .geminiRecorded { gemini.refreshCredential() }
+                            }
+                        }
                     }
-                    .padding(.bottom, 6)
+                    EngineSetup(choice: choice)
+                        .padding(EdgeInsets(top: 10, leading: 10, bottom: 14, trailing: 10))
                     divider
                     row("Text", "As said keeps your words; tidied fixes fillers and punctuation") {
                         EvaKeyGroup(options: [(GeminiTranscriptionMode.regular, "as said"), (.smart, "tidied")],
@@ -196,59 +203,6 @@ struct SettingsView: View {
             control()
         }
         .padding(.vertical, 10)
-    }
-
-    private func choiceRow(_ option: TranscriptionChoice) -> some View {
-        let selected = choice == option
-        return Button {
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { choice = option }
-            option.save()
-            if option == .claude { anthropic.refreshCredential(allowInteraction: true) }
-            if option == .geminiFast || option == .geminiRecorded { gemini.refreshCredential() }
-        } label: {
-            HStack(spacing: 12) {
-                EvaLED(state: selected ? .listening : .off, size: 6)
-                    .frame(width: 30, height: 30)
-                    .background(keyCap(pressed: selected))
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 8) {
-                        Text(option.title).font(Instrument.sans(14, selected ? .semibold : .medium)).foregroundStyle(Instrument.ink)
-                        if option == .geminiFast { EvaLegend("default", color: selected ? Instrument.signal : Instrument.faint) }
-                        if option == .codex { EvaLegend("unofficial", color: Instrument.faint) }
-                    }
-                    Text(option.note).font(Instrument.sans(12)).foregroundStyle(Instrument.mute)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.vertical, 9)
-            .padding(.horizontal, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.white.opacity(0.45) : .clear)
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(selected ? Color.black.opacity(0.1) : .clear))
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(option.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    /// A small key drawn behind the choice LED.
-    private func keyCap(pressed: Bool) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(LinearGradient(colors: [Color(hex: 0xD8D5CE), Color(hex: 0xB7B2A9)], startPoint: .top, endPoint: .bottom))
-                .padding(.top, pressed ? 2 : 0)
-                .shadow(color: .black.opacity(pressed ? 0.2 : 0.18), radius: pressed ? 0.5 : 1, y: pressed ? 1 : 2)
-            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                .fill(LinearGradient(colors: pressed ? [Color(hex: 0xE4E1DA), Color(hex: 0xECE9E3)] : [.white, Color(hex: 0xEFEDE8)],
-                                     startPoint: .top, endPoint: .bottom))
-                .padding(EdgeInsets(top: pressed ? 4 : 2, leading: 2, bottom: pressed ? 3 : 5, trailing: 2))
-        }
-        .animation(.spring(response: 0.22, dampingFraction: 0.6), value: pressed)
     }
 
     private var microphonePicker: some View {

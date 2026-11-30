@@ -18,6 +18,9 @@ nonisolated func loadGeminiCredential() throws -> GeminiCredential {
     if let value = inheritedGeminiAPIKey() {
         return GeminiCredential(value: value, source: .environment)
     }
+    if let value = GeminiKeyStore.load() {
+        return GeminiCredential(value: value, source: .keychain)
+    }
     throw GeminiTranscriptionError.credentialUnavailable
 }
 
@@ -26,6 +29,9 @@ nonisolated func loadGeminiCredential() throws -> GeminiCredential {
 nonisolated func loadCurrentGeminiCredential(launchdTimeout: TimeInterval = 2) throws -> GeminiCredential {
     if let value = launchdGeminiAPIKey(timeout: launchdTimeout) ?? inheritedGeminiAPIKey() {
         return GeminiCredential(value: value, source: .environment)
+    }
+    if let value = GeminiKeyStore.load() {
+        return GeminiCredential(value: value, source: .keychain)
     }
     throw GeminiTranscriptionError.credentialUnavailable
 }
