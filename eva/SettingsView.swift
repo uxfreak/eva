@@ -27,6 +27,27 @@ struct SettingsView: View {
     @EvaState private var keepHistory = true
     var scrolls = true
 
+    init(scrolls: Bool = true) {
+        self.scrolls = scrolls
+        _choice = EvaState(initialValue: TranscriptionChoice.load())
+        _mode = EvaState(initialValue: loadGeminiTranscriptionMode())
+        _language = EvaState(initialValue: TranscriptionLanguage.load())
+        _openAtLogin = EvaState(initialValue: SMAppService.mainApp.status == .enabled)
+        _sounds = EvaState(initialValue: FeedbackManager.shared.soundsEnabled)
+        _followCursor = EvaState(initialValue: UserDefaults.standard.bool(forKey: "useFloatingOrb"))
+        _keepHistory = EvaState(initialValue: HistoryStore.shared.isEnabled)
+    }
+
+    /// The system recorder field, or (in renders, which cannot draw it) a key showing the shortcut.
+    @ViewBuilder
+    private func recorder(_ name: KeyboardShortcuts.Name) -> some View {
+        if scrolls {
+            KeyboardShortcuts.Recorder(for: name).frame(width: 140)
+        } else {
+            EvaKey(label: shortcutLegend(name) ?? "none", width: 110) {}
+        }
+    }
+
     var body: some View {
         Group {
             if scrolls {
@@ -62,11 +83,11 @@ struct SettingsView: View {
                     }
                     divider
                     row("Toggle shortcut", "Press once to start, again to stop") {
-                        KeyboardShortcuts.Recorder(for: .toggleRecording).frame(width: 140)
+                        recorder(.toggleRecording)
                     }
                     divider
                     row("Paste last", "Pastes your newest transcript anywhere") {
-                        KeyboardShortcuts.Recorder(for: .pasteLast).frame(width: 140)
+                        recorder(.pasteLast)
                     }
                     divider
                     row("Microphone", "Only Eva uses it; the Mac default stays") { microphonePicker }

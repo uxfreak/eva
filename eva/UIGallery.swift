@@ -22,8 +22,11 @@ enum UIGallery {
 
     private static func render(to dir: URL) {
         let noop: () -> Void = {}
+        if CommandLine.arguments.contains("--demo") { HistoryStore.shared.showDemoEntries() }
         save(ContentView().frame(width: 344), "panel", dir)
-        save(window(660, 880, "eva \u{00B7} settings") { SettingsView(scrolls: false) }, "settings", dir)
+        save(InstrumentWindowChrome(legend: "eva \u{00B7} settings") { SettingsView(scrolls: false) }
+                .frame(width: 660).fixedSize(horizontal: false, vertical: true)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)), "settings", dir)
         save(window(640, 720, "eva \u{00B7} history") { HistoryView() }, "history", dir)
         save(window(520, 640, "eva \u{00B7} setup") { onboarding(WelcomeStep(onContinue: noop)) }, "onboarding-1", dir)
         save(window(520, 640, "eva \u{00B7} setup") { onboarding(PermissionsStep(permissions: .shared, onContinue: noop)) }, "onboarding-2", dir)

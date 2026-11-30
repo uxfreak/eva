@@ -58,6 +58,27 @@ final class HistoryStore: ObservableObject {
         load()
     }
 
+    /// For `--render-ui --demo`: sample entries shown in renders; nothing is written to disk.
+    func showDemoEntries() {
+        let now = Date()
+        func entry(_ minutes: Double, _ text: String, _ app: String, _ seconds: Int, status: HistoryEntry.Status = .pasted) -> HistoryEntry {
+            HistoryEntry(id: UUID(), date: now.addingTimeInterval(-minutes * 60), text: text, appName: app, durationMs: seconds * 1000,
+                         route: "codex", mode: "regular", language: "auto", status: status,
+                         audioFile: status == .failed ? "demo.wav" : nil, failureReason: status == .failed ? "network dropped" : nil)
+        }
+        demo = true
+        entries = [
+            entry(2, "Ship the new icon on Friday, and send the deck to the team before lunch.", "Notes", 6),
+            entry(9, "", "Mail", 14, status: .failed),
+            entry(48, "Can we move the review to Thursday afternoon? The morning is packed.", "Slack", 5),
+            entry(75, "git commit with message: prefetch live tokens and keep a standby session", "Terminal", 7),
+            entry(60 * 20, "Make the LED amber while the text is still arriving.", "Figma", 4),
+            entry(60 * 22, "Groceries: oat milk, coffee beans, lemons and the good bread.", "Notes", 6),
+        ]
+    }
+
+    private var demo = false
+
     func audioURL(for entry: HistoryEntry) -> URL? {
         entry.audioFile.map { Self.audioDirectory.appendingPathComponent($0) }
     }
@@ -148,6 +169,7 @@ final class HistoryStore: ObservableObject {
     private let writer = HistoryWriter()
 
     private func persist() {
+        guard !demo else { return }
         generation += 1
         let snapshot = entries
         let generation = generation
