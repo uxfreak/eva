@@ -12,10 +12,14 @@ import Foundation
 
 func createGeminiLiveEphemeralToken(
     credential: GeminiCredential,
-    session: URLSession
+    session: URLSession,
+    newSessionWindow: Duration? = nil
 ) async throws -> GeminiLiveEphemeralToken {
     do {
-        let request = try makeGeminiLiveTokenRequest(credential: credential)
+        let request = try makeGeminiLiveTokenRequest(
+            credential: credential,
+            newSessionWindow: newSessionWindow
+        )
         let (data, response) = try await session.data(for: request)
         try validateGeminiHTTPResponse(
             data: data,

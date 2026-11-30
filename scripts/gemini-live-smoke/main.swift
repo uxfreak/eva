@@ -23,11 +23,20 @@ struct GeminiLiveSmoke {
 
         let session = URLSession(configuration: .ephemeral)
         emitGeminiLiveSmokeDiagnostic("Provisioning ephemeral token")
+        // SMOKE_NEW_SESSION_WINDOW (s) requests a longer open window;
+        // SMOKE_TOKEN_DELAY (s) waits before using the token, to test it.
+        let environment = ProcessInfo.processInfo.environment
+        let window = environment["SMOKE_NEW_SESSION_WINDOW"].flatMap(Int.init).map { Duration.seconds($0) }
         let token = try await createGeminiLiveEphemeralToken(
             credential: credential,
-            session: session
+            session: session,
+            newSessionWindow: window
         )
         emitGeminiLiveSmokeDiagnostic("Ephemeral token provisioned")
+        if let delay = environment["SMOKE_TOKEN_DELAY"].flatMap(Int.init), delay > 0 {
+            emitGeminiLiveSmokeDiagnostic("Waiting \(delay) s before using the token")
+            try await Task.sleep(for: .seconds(delay))
+        }
         let request = try makeGeminiLiveWebSocketRequest(token: token)
         guard let url = request.url else {
             throw GeminiLiveTranscriptionError.invalidCommand
