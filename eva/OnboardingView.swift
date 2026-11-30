@@ -24,8 +24,8 @@ enum OnboardingStep: Int, CaseIterable {
 struct OnboardingView: View {
     @ObservedObject private var permissions = PermissionManager.shared
     @Binding var isOnboardingComplete: Bool
-    @State private var currentStep: OnboardingStep = .welcome
-    @State private var stepTransition: Bool = false
+    @EvaState private var currentStep: OnboardingStep = .welcome
+    @EvaState private var stepTransition: Bool = false
 
     var body: some View {
         ZStack {
@@ -107,10 +107,10 @@ struct MinimalStepIndicator: View {
 
 struct WelcomeStep: View {
     let onContinue: () -> Void
-    @State private var logoScale: CGFloat = 0.8
-    @State private var logoOpacity: CGFloat = 0
-    @State private var textOpacity: CGFloat = 0
-    @State private var buttonOpacity: CGFloat = 0
+    @EvaState private var logoScale: CGFloat = 0.8
+    @EvaState private var logoOpacity: CGFloat = 0
+    @EvaState private var textOpacity: CGFloat = 0
+    @EvaState private var buttonOpacity: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -199,7 +199,7 @@ struct WelcomeStep: View {
 struct PermissionsStep: View {
     @ObservedObject var permissions: PermissionManager
     let onContinue: () -> Void
-    @State private var contentOpacity: CGFloat = 0
+    @EvaState private var contentOpacity: CGFloat = 0
 
     private var allGranted: Bool {
         permissions.microphoneStatus == .granted && permissions.accessibilityStatus == .granted
@@ -371,10 +371,10 @@ struct PermissionRow: View {
 struct ReadyStep: View {
     let onComplete: () -> Void
     @ObservedObject private var hotKeyManager = HotKeyManager.shared
-    @State private var showSettings = false
-    @State private var keyPressed = false
-    @State private var contentOpacity: CGFloat = 0
-    @State private var keyScale: CGFloat = 0.9
+    @EvaState private var showSettings = false
+    @EvaState private var keyPressed = false
+    @EvaState private var contentOpacity: CGFloat = 0
+    @EvaState private var keyScale: CGFloat = 0.9
 
     var body: some View {
         VStack(spacing: 0) {

@@ -309,7 +309,7 @@ final class FloatingOrbController: ObservableObject {
 struct FloatingOrbView: View {
     @ObservedObject var controller: FloatingOrbController
 
-    @State private var breatheScale: CGFloat = 1.0
+    @EvaState private var breatheScale: CGFloat = 1.0
 
     var body: some View {
         // Liquid Glass orb - icons inside glass container for vibrant treatment
@@ -415,7 +415,7 @@ struct WaveformBar: View {
 
 struct MinimalLoader: View {
     let color: Color
-    @State private var phase: Int = 0
+    @EvaState private var phase: Int = 0
 
     var body: some View {
         HStack(spacing: 4) {

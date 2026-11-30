@@ -234,6 +234,8 @@ struct EvaLogo: View {
 
 // MARK: - Preview
 
+// Previews need Xcode's macro plugins; the command-line build compiles Release.
+#if DEBUG
 #Preview {
     HStack(spacing: 20) {
         EvaLogo(size: 64)
@@ -243,3 +245,4 @@ struct EvaLogo: View {
     .padding()
     .background(.black)
 }
+#endif

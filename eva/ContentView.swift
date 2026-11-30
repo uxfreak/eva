@@ -16,14 +16,14 @@ struct ContentView: View {
     @ObservedObject private var hotKeyManager = HotKeyManager.shared
     @ObservedObject private var siriRemote = SiriRemoteInputManager.shared
     @ObservedObject private var audioInput = AudioInputDeviceManager.shared
-    @State private var showQuitConfirmation = false
-    @State private var launchAtStartup = false
-    @State private var soundsEnabled = true
-    @State private var useFloatingOrb = false
-    @State private var useStreamingTranscription = false
-    @State private var transcriptionBackend: TranscriptionBackend = .local
-    @State private var geminiTranscriptionMode: GeminiTranscriptionMode = .regular
-    @State private var geminiTranscriptionTransport: GeminiTranscriptionTransport = .live
+    @EvaState private var showQuitConfirmation = false
+    @EvaState private var launchAtStartup = false
+    @EvaState private var soundsEnabled = true
+    @EvaState private var useFloatingOrb = false
+    @EvaState private var useStreamingTranscription = false
+    @EvaState private var transcriptionBackend: TranscriptionBackend = .local
+    @EvaState private var geminiTranscriptionMode: GeminiTranscriptionMode = .regular
+    @EvaState private var geminiTranscriptionTransport: GeminiTranscriptionTransport = .live
     @ObservedObject private var anthropic = AnthropicTranscriber.shared
     @ObservedObject private var gemini = GeminiTranscriber.shared
 

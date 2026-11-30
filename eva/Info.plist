@@ -6,10 +6,12 @@
 	<string>AppIcon</string>
 	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Eva needs microphone access to transcribe your voice to text.</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Eva asks Terminal where the text cursor is so its indicator can appear next to it.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Eva needs microphone access to transcribe your voice to text.</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSSupportsSuddenTermination</key>

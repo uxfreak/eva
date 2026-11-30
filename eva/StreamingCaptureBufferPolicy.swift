@@ -11,7 +11,7 @@
 
 import Foundation
 
-enum StreamingCaptureBufferPolicy {
+nonisolated enum StreamingCaptureBufferPolicy {
     /// Siri Remote capture currently delivers roughly 50–60 chunks per second.
     /// 640 chunks therefore retains at least ten seconds at a conservative
     /// 64-chunk/second rate, while keeping the queue memory-bounded.

@@ -50,15 +50,10 @@ nonisolated final class GeminiLiveWebSocket: NSObject, @unchecked Sendable {
         let task = session.webSocketTask(with: url)
         task.maximumMessageSize = 16 * 1_024 * 1_024
 
-        lock.lock()
-        guard !isCancelled else {
-            lock.unlock()
+        guard install(session: session, task: task) else {
             session.invalidateAndCancel()
             throw GeminiLiveTranscriptionError.cancelled
         }
-        self.session = session
-        self.task = task
-        lock.unlock()
 
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -117,6 +112,16 @@ nonisolated final class GeminiLiveWebSocket: NSObject, @unchecked Sendable {
         task?.cancel(with: .normalClosure, reason: nil)
         session?.invalidateAndCancel()
         resolveOpen(.failure(.cancelled))
+    }
+
+    /// False when cancel() already ran; the caller then discards the session.
+    private func install(session: URLSession, task: URLSessionWebSocketTask) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isCancelled else { return false }
+        self.session = session
+        self.task = task
+        return true
     }
 
     private func currentTask() -> URLSessionWebSocketTask? {
