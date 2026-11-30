@@ -46,8 +46,21 @@ Automatic fallback gives prerecorded Gemini a five-second latency budget. The pr
 
 ### Development Build
 ```bash
-export DEVELOPER_DIR=/Applications/Xcode-27.0.0.app/Contents/Developer
-xcodebuild -scheme eva -configuration Debug -derivedDataPath build build
+# Xcode and all build output live on the external drive (/Volumes/dabba).
+export DEVELOPER_DIR=/Volumes/dabba/Applications/Xcode-27.app/Contents/Developer
+xcodebuild -scheme eva -configuration Debug \
+  -derivedDataPath /Volumes/dabba/Projects/eva-build/DerivedData build
+```
+
+### Checks without Xcode
+`/Volumes/dabba/Projects/eva-build/typecheck.sh` type-checks both targets with the
+Command Line Tools against a stand-in KeyboardShortcuts module. Files that use
+SwiftUI macros (`@State`, `#Preview`) cannot be checked this way and are reported
+as "macro-blocked"; every other error is real. Offline contract suites:
+```bash
+for t in dictation-session gemini-transcription pasteboard-transaction audio-file-sealing hotkey; do
+  zsh scripts/run-$t-contract-tests.sh
+done
 ```
 
 ### Release Build (Complete Process)
@@ -181,7 +194,7 @@ Source HTML is preserved at `assets/dmg-background.html`.
 - **Never use `--deep`**: It strips entitlements from nested bundles
 - **Always use `--options runtime`**: Required for hardened runtime
 
-### Microphone Permission on macOS 14+
+### Microphone Permission
 - Just calling `AVCaptureDevice.requestAccess(for: .audio)` may not show the permission dialog
 - Actually attempting to create an `AVAudioRecorder` forces TCC registration
 - If app doesn't appear in System Settings > Microphone, the entitlements may be stripped
@@ -215,7 +228,10 @@ An unsigned DMG will show `source=no usable signature` even if the app inside is
 - `scripts/run-dictation-session-contract-tests.sh` - Deterministic failure-trace, silence, Back, preemption, idempotency, and circuit-breaker tests
 - `scripts/run-pasteboard-transaction-contract-tests.sh` - Isolated-pasteboard proof for full restoration and newer-owner collision safety
 - `scripts/run-audio-file-sealing-contract-tests.sh` - Deterministic sealing and production-analyzer proof through exact WAV EOF while the simulated tap retains its wrapper
-- `eva/eva.entitlements` - Sandbox entitlements (audio-input, network.client)
+- `eva/eva.entitlements` - Hardened-runtime entitlements (the app is not sandboxed). Verify a signed build with `codesign -d --entitlements - eva.app`; it currently holds no keys, which should block the microphone under hardened runtime. Check this before shipping.
+- `eva/ReduceFnPushToTalk.swift` - Pure Fn push-to-talk decisions (Fn+key cancels, resync after tap timeout)
+- `eva/TranscodeForGeminiUpload.swift` - 16 kHz mono Int16 upload copy for Recorded delivery
+- `scripts/run-hotkey-contract-tests.sh` - Fn push-to-talk decision tests
 - `eva/Info.plist` - App configuration including icon references
 - `eva/Theme.swift` - Brand colors (EvaColors)
 - `eva/EvaLogo.swift` - Logo shape definition (EvaLogoShape)
@@ -227,47 +243,21 @@ An unsigned DMG will show `source=no usable signature` even if the app inside is
 ## Monitoring & Diagnostics
 
 ### Log Locations
-- **Sandbox mode**: `~/Library/Containers/ai.kolam.eva/Data/Library/Application Support/eva/Logs/eva.log`
-- **Non-sandbox mode**: `~/Library/Application Support/eva/Logs/eva.log`
+- `~/Library/Application Support/eva/Logs/eva.log` (the app is not sandboxed; rotated at launch)
+- Legacy sandbox container data is migrated once by `LegacySandboxMigration`.
 - **Console.app / log show**: `log show --predicate 'subsystem == "ai.kolam.eva"' --last 10m`
 
-OSLog uses `.default` level for info messages so they persist in Release builds and show up in Console.app.
-
-### Live Monitoring
 ```bash
-# Tail the file log (sandbox)
-tail -f ~/Library/Containers/ai.kolam.eva/Data/Library/Application\ Support/eva/Logs/eva.log
-
-# Stream from macOS unified log
+tail -f ~/Library/Application\ Support/eva/Logs/eva.log
 log stream --predicate 'subsystem == "ai.kolam.eva"' --level default
 ```
 
 ### Health Check
-Every 5s during model loading, every 30s after. Logs: memory, thermal state, model status, low power mode.
-
-### Thermal Monitoring
-- `ProcessInfo.thermalState` checked every health tick: nominal/fair/serious/critical
-- `ProcessInfo.thermalStateDidChangeNotification` fires on state transitions
-- Thermal state logged at startup, on change, and at termination
-
-### Signal Handlers
-Catches SIGABRT, SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTERM with memory + thermal snapshot. SIGKILL cannot be caught.
-
-### Signposts (Instruments)
-- `ModelLoad` signpost interval for Instruments.app tracing
-- Subsystem: `ai.kolam.eva`, category: Points of Interest
-
-### Process Stability
-- `NSSupportsAutomaticTermination = NO` in Info.plist
-- `NSSupportsSuddenTermination = NO` in Info.plist
-- `ProcessInfo.beginActivity(.userInitiated)` during model loading
-- Model uses CPU + Neural Engine (`cpuAndNeuralEngine`) to leverage M4 ANE
-
-### Known Issue: App Killed During Model Load
-The app may be killed by macOS when launched via Finder/launchd but survives when launched from terminal. Investigation ongoing. Diagnostic data logged includes thermal state, memory usage, and termination signals.
+Every 30 s: memory, thermal state, low power mode. Thermal transitions are also
+logged. Signal handlers are disabled in `Logger.swift`.
 
 ## Requirements
-- macOS 14.0+ (Sonoma)
+- macOS 26.0+ (the app target; EvaHelper targets 26.1)
 - Developer ID Application certificate for distribution
 - Apple Developer account for notarization
 - `create-dmg` tool (`brew install create-dmg`)
