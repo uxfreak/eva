@@ -15,13 +15,18 @@ struct LiveTranscriptLine: View {
     /// How many trailing words stay bright.
     var brightCount = 2
 
-    private var words: [String] {
-        let all = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        return Array(all.suffix(18))
+    /// The last 18 words, each keyed by its position in the whole sentence plus its text, so a word
+    /// keeps its identity as older words scroll away and only new or revised words animate.
+    private struct Word: Identifiable, Equatable {
+        let position: Int
+        let text: String
+        var id: String { "\(position)-\(text)" }
     }
 
-    private var offset: Int {
-        max(0, text.split(whereSeparator: \.isWhitespace).count - 18)
+    private var words: [Word] {
+        let all = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let start = max(0, all.count - 18)
+        return all.enumerated().dropFirst(start).map { Word(position: $0.offset, text: $0.element) }
     }
 
     var body: some View {
@@ -45,13 +50,13 @@ struct LiveTranscriptLine: View {
     @ViewBuilder
     private func words(alignment: Alignment) -> some View {
         let line = HStack(spacing: 4) {
-            ForEach(Array(words.enumerated()), id: \.offset) { index, word in
-                let age = words.count - 1 - index
-                Text(word)
+            let newest = (words.last?.position ?? 0)
+            ForEach(words) { word in
+                let age = newest - word.position
+                Text(word.text)
                     .font(Instrument.sans(13, age < brightCount ? .medium : .regular))
                     .foregroundStyle(age < brightCount ? Color(hex: 0xF4F1EA) : Color(hex: 0x8F8A80))
                     .animation(.easeOut(duration: 0.35), value: age < brightCount)
-                    .id("\(index + offset)-\(word)")
                     .transition(.wordFocus)
             }
             LiveCaret()
