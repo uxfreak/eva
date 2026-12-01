@@ -151,7 +151,7 @@ struct SettingsView: View {
                                      }))
                     }
                     divider
-                    row("Quiet speakers while you talk", "Turns the speakers down while fn is held, so calls and videos don\u{2019}t leak into the mic. Headphones are left alone.") {
+                    row("Quiet speakers while you talk", "When a call or video is playing, turns the speakers down while fn is held so it doesn\u{2019}t leak into the mic. Headphones are left alone.") {
                         EvaSwitchKey(label: quietSpeakers ? "on" : "off",
                                      isOn: Binding(get: { quietSpeakers }, set: {
                                          quietSpeakers = $0

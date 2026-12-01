@@ -5,8 +5,10 @@
 //  PURPOSE: While fn is held, fade the Mac's speaker volume down so call audio and videos don't
 //           leak back into the microphone; fade it back when the dictation ends.
 //  INVARIANTS: Acts only on speakers (built-in or wired/USB speakers), never on headphones or
-//              Bluetooth, where nothing leaks. Restores only if the user hasn't changed the volume
-//              meanwhile. Always restores on quit. Setting: `duckSystemAudio` (default on).
+//              Bluetooth, where nothing leaks. Only ducks when another app is actually playing
+//              sound (Core Audio's per-process "running output", Eva's own sounds left out), so a
+//              quiet Mac's volume is never touched. Restores only if the user hasn't changed the
+//              volume meanwhile. Always restores on quit. Setting: `duckSystemAudio` (default on).
 //  THREADING: Every Core Audio call runs on one serial queue. On some devices a single volume
 //             write blocks ~86 ms (measured on a USB output, 1 Dec 2026); on the main thread that
 //             froze the notch readout at every press and release. All state lives on the queue.
@@ -61,6 +63,10 @@ final class SystemAudioDucker: @unchecked Sendable {
         guard saved == nil else { return }
         let device = Self.defaultOutputDevice()
         guard device != 0, Self.isSpeaker(device), let volume = Self.volume(of: device), volume > 0.02 else { return }
+        guard Self.otherAppIsPlaying() else {
+            logInfo("SystemAudioDucker: nothing else playing; volume left alone")
+            return
+        }
         let target = volume * duckedShare
         saved = (device, volume, target)
         landed = false
@@ -127,6 +133,30 @@ final class SystemAudioDucker: @unchecked Sendable {
             return source != 0x6864_706E  // 'hdpn': headphones in the jack
         }
         return true
+    }
+
+    /// True when any process other than Eva is sending audio out right now (macOS 14+). A call app
+    /// counts for the whole call, even in quiet moments; that is the case worth ducking for.
+    private static func otherAppIsPlaying() -> Bool {
+        var addr = address(kAudioHardwarePropertyProcessObjectList)
+        var size = UInt32(0)
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return true }
+        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &processes) == noErr else { return true }
+        let me = getpid()
+        for process in processes {
+            var running = UInt32(0)
+            var valueSize = UInt32(MemoryLayout<UInt32>.size)
+            var runningAddr = address(kAudioProcessPropertyIsRunningOutput)
+            guard AudioObjectGetPropertyData(process, &runningAddr, 0, nil, &valueSize, &running) == noErr, running != 0 else { continue }
+            var pid = pid_t(0)
+            valueSize = UInt32(MemoryLayout<pid_t>.size)
+            var pidAddr = address(kAudioProcessPropertyPID)
+            AudioObjectGetPropertyData(process, &pidAddr, 0, nil, &valueSize, &pid)
+            if pid != me { return true }
+        }
+        return false
     }
 
     private static func volume(of device: AudioDeviceID) -> Float32? {

@@ -61,7 +61,7 @@ you can retry it from the menu bar.
 | **ctrl opt v** | Paste your last transcript again, anywhere. |
 | **Menu-bar panel** | Status, your last three transcripts, retry, history, text style (*as said* or *tidied*) and language. |
 | **History** | The last 30 days, kept only on this Mac. Turn it off in Settings. |
-| **Quiet speakers** | While you hold fn, Eva turns the speakers down so calls and music don't leak into the mic. Headphones are left alone. |
+| **Quiet speakers** | If a call, music or a video is playing, Eva turns the speakers down while you hold fn so it doesn't leak into the mic. When nothing is playing, the volume isn't touched. Headphones are left alone. |
 
 ## Privacy
 
