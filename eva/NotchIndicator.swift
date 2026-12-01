@@ -91,7 +91,7 @@ final class NotchController: ObservableObject {
         }
         hideWork = work
         // Let the readout fold back into the notch before the window goes.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26, execute: work)
     }
 
     private func makeWindow() -> NSPanel {
@@ -158,12 +158,16 @@ final class NotchController: ObservableObject {
 struct NotchReadoutView: View {
     @ObservedObject var controller: NotchController
     @ObservedObject var readout: DictationReadout
+    /// The last state worth showing. While the readout folds away after `pasted`, it keeps showing
+    /// `pasted` instead of switching to the idle text mid-collapse.
+    @EvaState private var lastShown: DictationReadout.State = .idle
 
-    private var state: DictationReadout.State { readout.state }
+    private var state: DictationReadout.State { readout.state == .idle ? lastShown : readout.state }
     private var showsLive: Bool { state == .listening && !readout.liveText.isEmpty }
 
     private var bodyWidth: CGFloat {
-        guard controller.isShown else { return max(controller.notchWidth, 120) }
+        // Folded: exactly the hardware notch, so nothing is left sticking out of it.
+        guard controller.isShown else { return max(controller.notchWidth - 20, 0) }
         let base: CGFloat = switch state {
         case .listening: showsLive ? 420 : 250
         case .writing: 210
@@ -185,7 +189,7 @@ struct NotchReadoutView: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                NotchTabShape(ear: 10, radius: 18)
+                NotchTabShape(ear: controller.isShown ? 10 : 0, radius: controller.isShown ? 18 : 8)
                     .fill(Color.black)
                 VStack(alignment: .leading, spacing: 5) {
                     line
@@ -199,10 +203,16 @@ struct NotchReadoutView: View {
                 .opacity(controller.isShown ? 1 : 0)
             }
             .frame(width: bodyWidth + 20, height: controller.notchHeight + contentHeight)
+            // Folding away is one motion: tighten into the notch while fading out.
+            .opacity(controller.isShown ? 1 : 0)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: controller.isShown)
+        .animation(controller.isShown ? .spring(response: 0.38, dampingFraction: 0.78) : .easeIn(duration: 0.22),
+                   value: controller.isShown)
+        .onChange(of: readout.state) { _, next in
+            if next != .idle { lastShown = next }
+        }
         .animation(.spring(response: 0.34, dampingFraction: 0.8), value: state)
         .animation(.spring(response: 0.34, dampingFraction: 0.8), value: showsLive)
         .environment(\.colorScheme, .dark)
