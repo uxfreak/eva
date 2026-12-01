@@ -7,49 +7,79 @@
 //  INVARIANTS: Acts only on speakers (built-in or wired/USB speakers), never on headphones or
 //              Bluetooth, where nothing leaks. Restores only if the user hasn't changed the volume
 //              meanwhile. Always restores on quit. Setting: `duckSystemAudio` (default on).
+//  THREADING: Every Core Audio call runs on one serial queue. On some devices a single volume
+//             write blocks ~86 ms (measured on a USB output, 1 Dec 2026); on the main thread that
+//             froze the notch readout at every press and release. All state lives on the queue.
 //
 
 import AudioToolbox
 import CoreAudio
 import Foundation
 
-@MainActor
-final class SystemAudioDucker {
+final class SystemAudioDucker: @unchecked Sendable {
     static let shared = SystemAudioDucker()
     static let settingKey = "duckSystemAudio"
+
     /// Share of the current volume kept while dictating.
     private let duckedShare: Float32 = 0.12
+    private let queue = DispatchQueue(label: "ai.kolam.eva.speaker-fade", qos: .userInitiated)
 
+    // Queue-confined state.
     private var saved: (device: AudioDeviceID, volume: Float32, ducked: Float32)?
-    /// True once the fade down has landed; before that, any volume seen is Eva's own fade.
     private var landed = false
-    private var fadeTask: Task<Void, Never>?
+    /// Bumped by every duck/restore so an older fade stops at its next step.
+    private var generation = 0
 
     var isEnabled: Bool {
         UserDefaults.standard.object(forKey: Self.settingKey) as? Bool ?? true
     }
 
+    /// Returns at once; the work happens on the audio queue.
     func duck() {
-        guard isEnabled, saved == nil else { return }
+        guard isEnabled else { return }
+        queue.async { self.duckOnQueue() }
+    }
+
+    /// Returns at once; the work happens on the audio queue.
+    func restore() {
+        queue.async { self.restoreOnQueue() }
+    }
+
+    /// Blocking restore for quit, so the volume is back before the process ends.
+    func restoreNow() {
+        queue.sync {
+            generation += 1
+            guard let saved else { return }
+            self.saved = nil
+            Self.setVolume(saved.volume, of: saved.device)
+        }
+    }
+
+    // MARK: - Queue
+
+    private func duckOnQueue() {
+        guard saved == nil else { return }
         let device = Self.defaultOutputDevice()
         guard device != 0, Self.isSpeaker(device), let volume = Self.volume(of: device), volume > 0.02 else { return }
         let target = volume * duckedShare
         saved = (device, volume, target)
         landed = false
-        fade(device, from: volume, to: target, ms: 140) { [weak self] in
-            // Devices round volume to their own steps: remember where it actually landed.
-            guard let self, let value = Self.volume(of: device), self.saved?.device == device else { return }
-            self.saved?.ducked = value
-            self.landed = true
-        }
+        generation += 1
+        let mine = generation
+        fade(device, from: volume, to: target, generation: mine)
+        guard generation == mine else { return }
+        // Devices round volume to their own steps: remember where it actually landed.
+        if let value = Self.volume(of: device) { saved?.ducked = value }
+        landed = true
         logInfo("SystemAudioDucker: speakers lowered while dictating")
     }
 
-    func restore() {
+    private func restoreOnQueue() {
         guard let saved else { return }
         self.saved = nil
         let fadeWasRunning = !landed
-        fadeTask?.cancel()
+        generation += 1
+        let mine = generation
         guard let current = Self.volume(of: saved.device) else { return }
         // The user moved the volume while holding fn: leave their choice alone. A volume seen
         // while Eva's own fade was still running is Eva's, so it always restores then.
@@ -57,29 +87,14 @@ final class SystemAudioDucker {
             logInfo("SystemAudioDucker: volume changed while dictating; not restoring")
             return
         }
-        fade(saved.device, from: current, to: saved.volume, ms: 320)
+        fade(saved.device, from: current, to: saved.volume, generation: mine)
     }
 
-    /// Immediate restore for quit.
-    func restoreNow() {
-        fadeTask?.cancel()
-        guard let saved else { return }
-        self.saved = nil
-        Self.setVolume(saved.volume, of: saved.device)
-    }
-
-    private func fade(_ device: AudioDeviceID, from: Float32, to: Float32, ms: Int, done: (() -> Void)? = nil) {
-        fadeTask?.cancel()
-        fadeTask = Task { @MainActor in
-            let steps = 8
-            for step in 1...steps {
-                guard !Task.isCancelled else { return }
-                let t = Float32(step) / Float32(steps)
-                Self.setVolume(from + (to - from) * t, of: device)
-                try? await Task.sleep(for: .milliseconds(ms / steps))
-            }
-            Self.setVolume(to, of: device)
-            done?()
+    /// Three writes; each takes long enough on slow devices that three read as a fade.
+    private func fade(_ device: AudioDeviceID, from: Float32, to: Float32, generation mine: Int) {
+        for step in 1...3 {
+            guard generation == mine else { return }
+            Self.setVolume(from + (to - from) * Float32(step) / 3, of: device)
         }
     }
 
