@@ -29,38 +29,27 @@ struct LiveTranscriptLine: View {
         return all.enumerated().dropFirst(start).map { Word(position: $0.offset, text: $0.element) }
     }
 
-    @EvaState private var contentWidth: CGFloat = 0
-
     var body: some View {
-        // One layout, never rebuilt: left-aligned while the sentence fits; once it is wider than
-        // the readout, the same line slides left by exactly the overflow (a ticker anchored at
-        // the newest word) and the left-edge fade eases in. Swapping between two layouts made
-        // the line hop a pixel at the moment it first overflowed.
-        GeometryReader { proxy in
-            let overflow = max(0, contentWidth - proxy.size.width)
-            line
-                .background(GeometryReader { measured in
-                    Color.clear.preference(key: LineWidthKey.self, value: measured.size.width)
-                })
-                .offset(x: -overflow)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
+        // Left-aligned while it fits; once the sentence is wider than the readout it runs like a
+        // ticker, anchored at the newest word, with the oldest words fading out on the left.
+        ViewThatFits(in: .horizontal) {
+            words(alignment: .leading)
+            words(alignment: .trailing)
                 .mask(
                     HStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: overflow > 0 ? 44 : 0)
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: 44)
                         Rectangle()
                     }
                 )
-                .animation(.spring(response: 0.32, dampingFraction: 0.9), value: overflow)
         }
         .frame(height: 18)
         .clipped()
-        .onPreferenceChange(LineWidthKey.self) { contentWidth = $0 }
         .accessibilityLabel(text)
     }
 
-    private var line: some View {
-        HStack(spacing: 4) {
+    @ViewBuilder
+    private func words(alignment: Alignment) -> some View {
+        let line = HStack(spacing: 4) {
             let newest = (words.last?.position ?? 0)
             ForEach(words) { word in
                 let age = newest - word.position
@@ -73,12 +62,15 @@ struct LiveTranscriptLine: View {
             LiveCaret()
         }
         .fixedSize()
+        .animation(.spring(response: 0.32, dampingFraction: 0.9), value: words)
+        if alignment == .leading {
+            line.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            GeometryReader { proxy in
+                line.frame(width: proxy.size.width, alignment: .trailing)
+            }
+        }
     }
-}
-
-private struct LineWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// A thin signal caret that breathes like the LED.
