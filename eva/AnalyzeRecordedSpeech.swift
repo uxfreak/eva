@@ -27,6 +27,7 @@ nonisolated func analyzeRecordedSpeech(at url: URL) throws -> CapturedSpeechMetr
 
     var totalFrames: AVAudioFramePosition = 0
     var voicedFrames: AVAudioFramePosition = 0
+    var windows: [(decibels: Double, frames: Int)] = []
     var peakAmplitude: Float = 0
 
     // AVAudioFile throws an opaque Foundation nilError when a WAV reader is asked for one
@@ -60,9 +61,17 @@ nonisolated func analyzeRecordedSpeech(at url: URL) throws -> CapturedSpeechMetr
         guard sampleCount > 0 else { continue }
         let rms = sqrt(sumSquares / Double(sampleCount))
         let rmsDecibels = 20 * log10(max(rms, 0.000_001))
-        if rmsDecibels >= -45 {
-            voicedFrames += AVAudioFramePosition(frameLength)
-        }
+        windows.append((rmsDecibels, frameLength))
+    }
+
+    // Voice is energy well above this recording's own background, so a quiet microphone still
+    // counts soft speech (1 Dec 2026: a level drop to -38 dB peaks made every take "silent").
+    // Loud windows (-45 dB and up) always count, as before.
+    let sorted = windows.map(\.decibels).sorted()
+    let floor = sorted.isEmpty ? -120 : sorted[sorted.count / 10]
+    let relative = max(floor + 15, -62)
+    for window in windows where window.decibels >= -45 || window.decibels >= relative {
+        voicedFrames += AVAudioFramePosition(window.frames)
     }
 
     let duration = Double(totalFrames) / format.sampleRate

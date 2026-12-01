@@ -752,11 +752,14 @@ final class RecordingCoordinator: ObservableObject {
                 }.value
                 guard self.isCurrentSession(sessionID), !Task.isCancelled else { return }
                 let decision = classifyCapturedSpeech(metrics)
-                let hasSpeech = decision == .transcribe
+                // A streaming engine that already returned words heard speech, whatever the level.
+                let engineHeardWords = !self.readout.liveText.isEmpty
+                let hasSpeech = decision == .transcribe || engineHeardWords
                 logInfo(
                     "Capture evidence: duration=\(String(format: "%.2f", metrics.duration))s "
                     + "peak=\(String(format: "%.1f", metrics.peakDecibels))dB "
                     + "voiced=\(String(format: "%.2f", metrics.voicedDuration))s "
+                    + "live=\(self.readout.liveText.count)ch "
                     + "decision=\(hasSpeech ? "transcribe" : "discard")"
                 )
                 let effects = self.advance(.captureSealed(
