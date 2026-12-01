@@ -216,7 +216,10 @@ final class RecordingCoordinator: ObservableObject {
                 guard self != nil else { return }
                 if listening {
                     Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(150))   // let the start click play
+                        // Let the start sound finish first: ducking mid-sound clips it.
+                        try? await Task.sleep(for: .milliseconds(60))
+                        let remaining = FeedbackManager.shared.startSoundRemaining
+                        if remaining > 0 { try? await Task.sleep(for: .seconds(remaining + 0.05)) }
                         if DictationReadout.shared.state == .listening { SystemAudioDucker.shared.duck() }
                     }
                 } else {

@@ -47,6 +47,12 @@ final class FeedbackManager {
 
     // MARK: - Sound Feedback
 
+    /// How long the start sound still has to play, so the speaker ducker can wait for it.
+    var startSoundRemaining: TimeInterval {
+        guard soundsEnabled, let sound = startSound, sound.isPlaying else { return 0 }
+        return max(0, sound.duration - sound.currentTime)
+    }
+
     func playStartSound() {
         guard soundsEnabled else { return }
         startSound?.stop()
