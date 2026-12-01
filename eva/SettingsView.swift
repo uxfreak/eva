@@ -25,6 +25,7 @@ struct SettingsView: View {
     @EvaState private var sounds = true
     @EvaState private var followCursor = false
     @EvaState private var keepHistory = true
+    @EvaState private var quietSpeakers = true
     var scrolls = true
 
     init(scrolls: Bool = true) {
@@ -36,6 +37,7 @@ struct SettingsView: View {
         _sounds = EvaState(initialValue: FeedbackManager.shared.soundsEnabled)
         _followCursor = EvaState(initialValue: UserDefaults.standard.bool(forKey: "useFloatingOrb"))
         _keepHistory = EvaState(initialValue: HistoryStore.shared.isEnabled)
+        _quietSpeakers = EvaState(initialValue: SystemAudioDucker.shared.isEnabled)
     }
 
     /// The system recorder field, or (in renders, which cannot draw it) a key showing the shortcut.
@@ -146,6 +148,14 @@ struct SettingsView: View {
                                      isOn: Binding(get: { followCursor }, set: {
                                          followCursor = $0
                                          UserDefaults.standard.set($0, forKey: "useFloatingOrb")
+                                     }))
+                    }
+                    divider
+                    row("Quiet speakers while you talk", "Turns the speakers down while fn is held, so calls and videos don\u{2019}t leak into the mic. Headphones are left alone.") {
+                        EvaSwitchKey(label: quietSpeakers ? "on" : "off",
+                                     isOn: Binding(get: { quietSpeakers }, set: {
+                                         quietSpeakers = $0
+                                         UserDefaults.standard.set($0, forKey: SystemAudioDucker.settingKey)
                                      }))
                     }
                     divider

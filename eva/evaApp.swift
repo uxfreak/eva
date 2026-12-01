@@ -95,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        SystemAudioDucker.shared.restoreNow()
         let uptime = Date().timeIntervalSince(launchTime)
         let thermal = EvaLogger.shared.thermalStateString(ProcessInfo.processInfo.thermalState)
         logInfo("══════════════════════════════════════════")

@@ -208,6 +208,23 @@ final class RecordingCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Speakers down while listening, so call audio doesn't leak into the mic.
+        readout.$state
+            .map { $0 == .listening }
+            .removeDuplicates()
+            .sink { [weak self] listening in
+                guard self != nil else { return }
+                if listening {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(150))   // let the start click play
+                        if DictationReadout.shared.state == .listening { SystemAudioDucker.shared.duck() }
+                    }
+                } else {
+                    SystemAudioDucker.shared.restore()
+                }
+            }
+            .store(in: &cancellables)
+
         recorder.$audioLevel
             .sink { [weak self] level in
                 guard let self = self else { return }
