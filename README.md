@@ -7,6 +7,7 @@
   <a href="https://github.com/uxfreak/eva/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/uxfreak/eva?style=flat-square&label=release&color=FF5F24"></a>
   <img alt="macOS 26" src="https://img.shields.io/badge/macOS-26-1D1D1F?style=flat-square">
   <img alt="Apple silicon" src="https://img.shields.io/badge/Apple%20silicon-only-1D1D1F?style=flat-square">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-1D1D1F?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -60,6 +61,7 @@ you can retry it from the menu bar.
 | **ctrl opt v** | Paste your last transcript again, anywhere. |
 | **Menu-bar panel** | Status, your last three transcripts, retry, history, text style (*as said* or *tidied*) and language. |
 | **History** | The last 30 days, kept only on this Mac. Turn it off in Settings. |
+| **Quiet speakers** | While you hold fn, Eva turns the speakers down so calls and music don't leak into the mic. Headphones are left alone. |
 
 ## Privacy
 
@@ -92,3 +94,7 @@ Eva is built as a small instrument: every control is a key with an LED, state sh
 and orange is only ever light. The whole system is specified in
 [`docs/identity-v2-spec.md`](docs/identity-v2-spec.md). `eva --render-ui DIR --demo` renders every screen
 to PNG with sample data, which is how the images above were made.
+
+## License
+
+[MIT](LICENSE) © 2026 Saurabh Suman
