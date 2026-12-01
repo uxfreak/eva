@@ -47,10 +47,15 @@ final class FeedbackManager {
 
     // MARK: - Sound Feedback
 
-    /// How long the start sound still has to play, so the speaker ducker can wait for it.
-    var startSoundRemaining: TimeInterval {
-        guard soundsEnabled, let sound = startSound, sound.isPlaying else { return 0 }
-        return max(0, sound.duration - sound.currentTime)
+    /// How long until the audible body of the start sound is over, so the speaker ducker can wait
+    /// for it. Blow is loud for its first ~0.3 s (measured: 90% of its energy by 0.2 s); the rest is
+    /// a tail already 14-20 dB down, and ducking over it reads as the sound's own decay. Waiting
+    /// for the whole 1.4 s let call audio leak into the mic.
+    /// nil while the start sound hasn't begun yet (it plays once the microphone is live).
+    var startSoundBodyRemaining: TimeInterval? {
+        guard soundsEnabled, let sound = startSound else { return 0 }
+        guard sound.isPlaying else { return nil }
+        return max(0, 0.3 - sound.currentTime)
     }
 
     func playStartSound() {

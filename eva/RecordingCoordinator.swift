@@ -216,10 +216,15 @@ final class RecordingCoordinator: ObservableObject {
                 guard self != nil else { return }
                 if listening {
                     Task { @MainActor in
-                        // Let the start sound finish first: ducking mid-sound clips it.
-                        try? await Task.sleep(for: .milliseconds(60))
-                        let remaining = FeedbackManager.shared.startSoundRemaining
-                        if remaining > 0 { try? await Task.sleep(for: .seconds(remaining + 0.05)) }
+                        // Let the loud part of the start sound play; ducking mid-sound clips it.
+                        // The sound starts once the mic is live, so wait (briefly) for it to begin.
+                        var remaining: TimeInterval?
+                        for _ in 0..<25 {
+                            remaining = FeedbackManager.shared.startSoundBodyRemaining
+                            if remaining != nil { break }
+                            try? await Task.sleep(for: .milliseconds(20))
+                        }
+                        if let remaining, remaining > 0 { try? await Task.sleep(for: .seconds(remaining)) }
                         if DictationReadout.shared.state == .listening { SystemAudioDucker.shared.duck() }
                     }
                 } else {
